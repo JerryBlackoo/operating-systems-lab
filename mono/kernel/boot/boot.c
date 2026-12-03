@@ -48,6 +48,7 @@ void kmain(void)
     }
 #else
     fs_init();
+    user_install_bin();
 #endif
 
     proc_init();

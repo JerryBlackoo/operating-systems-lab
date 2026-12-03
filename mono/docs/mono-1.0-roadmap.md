@@ -98,3 +98,9 @@ OSFS v2 每 inode 有八个直接块和一个间接块，同时支持稀疏内�
 默认 RAM 根按原方式显式初始化。RISC-V 可用 `make ROOTDEV=virtio` 构建持久根；只挂载现有 OSFS v2，缺盘、无效超级块或不一致的目录树拒绝启动，不会擅自格式化。明确创建新镜像需 `python3 tools/mkfs.py <new.img>`，已有文件不被覆盖。支持 `sync`/VirtIO FLUSH。挂载先验证几何布局、根目录和树结构，检查循环、重复名字、重复块、父关系与边界；从可达 inode 重建分配图，回收因断电留下的不可达 inode 和泄漏位图。不能归因的结构冲突拒绝挂载；还没有 redo journal，不承诺跨多块 rename 或掉电写入具有事务原子性。
 
 `make verify-persist` 在独占临时盘上运行两次 QEMU：首启恢复不可达 inode 后写入并 flush，重启后实际读回；另验证损坏超级块的盘未被改写。主机测试还验证位图缺项可恢复；ARM 暂在 RAM 层复用同一 OSFS 逻辑，真机 SD/MMC 保留到硬件阶段。
+
+## G26：ELF32/ELF64 装载，W^X 与 argv
+
+两架构共享静态 ET_EXEC 解析器；按架构校验 ELF class/machine、表格范围、对齐、PT_LOAD 区间、入口与权限。拒绝动态链接、重叠页、可写且可执行的段与截断镜像。链接脚本独立生成 RX、R、RW 段，零填 BSS，用户栈 NX 并保持 16 字节对齐。exec 在旧地址空间内拷贝至多 8 个参数，再构造新页表与 argc/argv，成功后才切换；失败保留旧进程和文件描述符。原 init/sh 以内嵌 ELF 启动，RAM 根另外安装 /bin/hello、/bin/memtest 和 /bin/forktest 供文件执行；持久盘不自动改写 /bin。
+
+Verify 覆盖无效 ELF 拒绝、指令页不可写、共享代码、栈 COW、argv、已初始化数据与 BSS；用真实文件执行 /bin/hello 并等待预期退出状态。不支持共享库、动态段、ASLR 或通用 POSIX exec 语义。

@@ -7,6 +7,7 @@
 #include "mm/trap_vm.h"
 #include "proc/proc.h"
 #include "syscall/syscall.h"
+#include "shared/abi/syscall.h"
 
 #define SCAUSE_INTERRUPT (1UL << 63)
 #define INTERRUPT_S_TIMER 5UL
@@ -80,7 +81,9 @@ void trap_dispatch(struct trap_frame *tf)
 
     if (scause == 8 || scause == 9) {
         tf->sepc += 4;
-        tf->x[10] = (uint64_t)syscall_dispatch(tf->x[17], tf->x[10], tf->x[11], tf->x[12]);
+        uint64_t nr = tf->x[17];
+        int64_t result = syscall_dispatch(nr, tf->x[10], tf->x[11], tf->x[12]);
+        if (nr != OS_SYS_EXEC || result != 0) tf->x[10] = (uint64_t)result;
         return;
     }
 

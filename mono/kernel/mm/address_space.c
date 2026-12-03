@@ -8,6 +8,7 @@
 #include "mm/vm.h"
 #include "proc/proc.h"
 #include "proc/user.h"
+#include "shared/abi/syscall.h"
 
 static uint64_t round_page(uint64_t len)
 {
@@ -28,7 +29,7 @@ static struct mm_struct *new_space(void)
 }
 
 static int map_private(uint64_t pt, uint64_t va, unsigned perm,
-                       const void *src, uint64_t size)
+                       const void *src, uint64_t size, uint64_t offset)
 {
     uint64_t page = pmm_alloc_page();
     if (!page) {
@@ -39,7 +40,7 @@ static int map_private(uint64_t pt, uint64_t va, unsigned perm,
         memset(dest, 0, PAGE_SIZE);
     }
     if (size) {
-        memcpy(dest, src, (size_t)size);
+        memcpy((uint8_t *)dest + offset, src, (size_t)size);
     }
     if (vm_map(pt, va, page, (int)perm) != 0) {
         pmm_free_page(page);
@@ -68,37 +69,75 @@ static void sync_instruction_stream(void)
     /* ARM invalidates the I-cache at arm_enter_user. */
 }
 
-struct mm_struct *mm_create(const void *image, uint64_t size)
+static int prepare_stack(struct mm_struct *mm, unsigned argc, const char *const *argv)
 {
-    if (!image || !size || size > USER_HEAP_BASE - USER_BASE) {
+    if (argc > EXEC_ARG_MAX) return -1;
+    uintptr_t pointers[EXEC_ARG_MAX + 1];
+    pointers[argc] = 0;
+    uint64_t sp = USER_STACK_TOP;
+    uint64_t base = USER_STACK_TOP - PAGE_SIZE;
+    uint8_t *stack = (uint8_t *)(uintptr_t)vm_translate(mm->root, base);
+    for (unsigned i = argc; i > 0; --i) {
+        uint64_t len = strlen(argv[i - 1]) + 1;
+        if (len > EXEC_ARG_BYTES) return -1;
+        sp -= len;
+        memcpy(stack + (sp - base), argv[i - 1], len);
+        pointers[i - 1] = (uintptr_t)sp;
+    }
+    sp = (sp - (argc + 1) * sizeof(uintptr_t)) & ~15ULL;
+    if (sp < base) return -1;
+    memcpy(stack + (sp - base), pointers, (argc + 1) * sizeof(uintptr_t));
+    mm->argc = argc;
+    mm->argv = mm->initial_sp = sp;
+    return 0;
+}
+
+struct mm_struct *mm_create(const void *image, uint64_t size, unsigned argc,
+                            const char *const *argv, int *error)
+{
+    struct elf_layout layout;
+    if (elf_parse(image, size, &layout) != 0) {
+        *error = OS_ENOEXEC;
         return 0;
     }
+    *error = OS_ENOMEM;
     struct mm_struct *mm = new_space();
-    if (!mm) {
-        return 0;
-    }
-    mm->areas[MM_IMAGE] = (struct vm_area){USER_BASE, USER_BASE + round_page(size),
-                                          VM_READ | VM_WRITE | VM_EXEC | VM_USER};
+    if (!mm) return 0;
+    mm->entry = layout.entry;
     mm->areas[MM_HEAP] = (struct vm_area){USER_HEAP_BASE, USER_HEAP_BASE,
                                          VM_READ | VM_WRITE | VM_USER};
     mm->areas[MM_STACK] = (struct vm_area){USER_STACK_TOP - PAGE_SIZE, USER_STACK_TOP,
                                           VM_READ | VM_WRITE | VM_USER};
 
-    for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE) {
-        uint64_t left = size - offset;
-        if (map_private(mm->root, USER_BASE + offset, mm->areas[MM_IMAGE].perm,
-                        (const uint8_t *)image + offset,
-                        left < PAGE_SIZE ? left : PAGE_SIZE) != 0) {
-            mm_destroy(mm);
-            return 0;
+    for (unsigned i = 0; i < layout.n; ++i) {
+        const struct elf_segment *s = &layout.segments[i];
+        struct vm_area *area = &mm->areas[i];
+        *area = (struct vm_area){s->va & ~(PAGE_SIZE - 1),
+                                 round_page(s->va + s->memsz), s->perm};
+        for (uint64_t va = area->start; va < area->end; va += PAGE_SIZE) {
+            uint64_t first = va < s->va ? s->va : va;
+            uint64_t end = va + PAGE_SIZE;
+            if (end > s->va + s->filesz) end = s->va + s->filesz;
+            uint64_t len = end > first ? end - first : 0;
+            const void *src = len ? (const uint8_t *)image + s->offset + first - s->va : 0;
+            if (map_private(mm->root, va, s->perm, src, len, first - va) != 0) {
+                mm_destroy(mm);
+                return 0;
+            }
         }
     }
     if (map_private(mm->root, USER_STACK_TOP - PAGE_SIZE, mm->areas[MM_STACK].perm,
-                    0, 0) != 0) {
+                    0, 0, 0) != 0) {
+        mm_destroy(mm);
+        return 0;
+    }
+    if (prepare_stack(mm, argc, argv) != 0) {
+        *error = OS_EINVAL;
         mm_destroy(mm);
         return 0;
     }
     sync_instruction_stream();
+    *error = 0;
     return mm;
 }
 

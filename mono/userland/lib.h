@@ -74,6 +74,11 @@ static inline long os_exec(const char *path)
     return os_syscall3(OS_SYS_EXEC, (long)path, 0, 0);
 }
 
+static inline long os_execv(const char *path, const char *const *argv)
+{
+    return os_syscall3(OS_SYS_EXEC, (long)path, (long)argv, 0);
+}
+
 static inline long os_open(const char *path, int flags)
 {
     return os_syscall3(OS_SYS_OPEN, (long)path, flags, 0);

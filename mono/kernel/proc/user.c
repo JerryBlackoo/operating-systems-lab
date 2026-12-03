@@ -5,6 +5,7 @@
 #include "lib/kprintf.h"
 #include "lib/string.h"
 #include "memory/memory.h"
+#include "memory/heap.h"
 #include "mm/trap_vm.h"
 #include "mm/address_space.h"
 #include "mm/uaccess.h"
@@ -43,10 +44,6 @@ static void discard_child(struct proc *child)
     proc_free(child);
 }
 
-#ifndef PLATFORM_ZYNQ
-
-#include "arch/riscv/csr.h"
-
 extern char _user_hello_start[];
 extern char _user_hello_end[];
 extern char _user_forktest_start[];
@@ -72,8 +69,6 @@ static struct user_image images[] = {
     {"sh", (uint8_t *)_user_sh_start, (uint8_t *)_user_sh_end},
 };
 
-void *proc_kstack_top(struct proc *p);
-
 static struct user_image *find_image(const char *name)
 {
     for (uint64_t i = 0; i < sizeof(images) / sizeof(images[0]); i++) {
@@ -86,8 +81,83 @@ static struct user_image *find_image(const char *name)
 
 static struct mm_struct *prepare_exec_image(struct user_image *img)
 {
-    return mm_create(img->start, (uint64_t)(img->end - img->start));
+    int error;
+    const char *argv[] = {img->name};
+    return mm_create(img->start, (uint64_t)(img->end - img->start), 1, argv, &error);
 }
+
+static struct mm_struct *load_exec(const char *name, unsigned argc,
+                                   const char *const *argv, int *error)
+{
+    if (!argc) {
+        argc = 1;
+        argv = &name;
+    }
+    for (const char *p = name; ; ++p) {
+        if (*p == '/') {
+            break;
+        }
+        if (!*p) {
+            struct user_image *img = find_image(name);
+            if (img) {
+                return mm_create(img->start, (uint64_t)(img->end - img->start),
+                                 argc, argv, error);
+            }
+            break;
+        }
+    }
+    struct vpath path;
+    struct os_stat st;
+    *error = vfs_lookup(current->cwd, name, &path);
+    if (*error != 0) return 0;
+    *error = vfs_stat(path, &st);
+    if (*error != 0) return 0;
+    if (st.type != OS_FT_REG || (st.mode & 0500) != 0500) {
+        *error = OS_EPERM;
+        return 0;
+    }
+    if (!st.size || st.size > 576u * 1024u) {
+        *error = OS_ENOEXEC;
+        return 0;
+    }
+    void *image = kmalloc(st.size);
+    if (!image) {
+        *error = OS_ENOMEM;
+        return 0;
+    }
+    struct mm_struct *mm = 0;
+    if (fs_read(path.ino, 0, image, st.size) == (int)st.size) {
+        mm = mm_create(image, st.size, argc, argv, error);
+    } else {
+        *error = OS_EIO;
+    }
+    KASSERT(kfree(image) == 0);
+    return mm;
+}
+
+void user_install_bin(void)
+{
+    int dir = fs_create_at(0, "bin", 2, 0755);
+    KASSERT(dir > 0);
+    const char *const names[] = {"hello", "faulttest", "forktest"};
+    const char *const paths[] = {"hello", "memtest", "forktest"};
+    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        struct user_image *img = find_image(names[i]);
+        int ino = fs_create_at(dir, paths[i], 1, 0755);
+        KASSERT(img && ino > 0);
+        uint32_t size = (uint32_t)(img->end - img->start);
+        KASSERT(fs_write(ino, 0, img->start, size) == (int)size);
+    }
+}
+
+int user_exec_current(const char *name)
+{
+    return user_exec_args(name, 0, 0);
+}
+
+#ifndef PLATFORM_ZYNQ
+
+#include "arch/riscv/csr.h"
 
 static void build_initial_frame(struct proc *p)
 {
@@ -96,9 +166,11 @@ static void build_initial_frame(struct proc *p)
      * 因此第一次调度时 sp 必须给内核栈顶。 */
     p->tf = (struct trap_frame *)((uint8_t *)proc_kstack_top(p) - TRAP_FRAME_SIZE);
     memset(p->tf, 0, TRAP_FRAME_SIZE);
-    p->tf->x[2] = USER_STACK_TOP;
-    p->tf->sepc = USER_BASE;
-    p->tf->sstatus = SSTATUS_SPIE | SSTATUS_SUM;
+    p->tf->x[2] = p->mm->initial_sp;
+    p->tf->sepc = p->mm->entry;
+    p->tf->x[10] = p->mm->argc;
+    p->tf->x[11] = p->mm->argv;
+    p->tf->sstatus = SSTATUS_SPIE;
     p->ctx.ra = (uint64_t)(uintptr_t)forkret;
     p->ctx.sp = (uint64_t)(uintptr_t)proc_kstack_top(p);
     sched_make_ready(p);
@@ -199,19 +271,12 @@ struct proc *proc_fork(void)
     return child;
 }
 
-int user_exec_current(const char *name)
+int user_exec_args(const char *name, unsigned argc, const char *const *argv)
 {
-    struct user_image *img = find_image(name);
-    struct mm_struct *mm;
     struct mm_struct *old = current->mm;
-
-    if (img == 0) {
-        return OS_ENOENT;
-    }
-    mm = prepare_exec_image(img);
-    if (!mm) {
-        return OS_ENOMEM;
-    }
+    int error;
+    struct mm_struct *mm = load_exec(name, argc, argv, &error);
+    if (!mm) return error;
 
     mm_switch_proc(current, mm);
     current->heap_pages = 0;
@@ -224,10 +289,11 @@ int user_exec_current(const char *name)
 
     /* exec 后新程序不应继承旧程序的通用寄存器；trap_return 会恢复整帧。 */
     memset(current->tf, 0, TRAP_FRAME_SIZE);
-    current->tf->sepc = USER_BASE;
-    current->tf->x[2] = USER_STACK_TOP;
-    current->tf->x[10] = 0;
-    current->tf->sstatus = SSTATUS_SPIE | SSTATUS_SUM;
+    current->tf->sepc = mm->entry;
+    current->tf->x[2] = mm->initial_sp;
+    current->tf->x[10] = mm->argc;
+    current->tf->x[11] = mm->argv;
+    current->tf->sstatus = SSTATUS_SPIE;
 
     kprintf("[user] exec %s pid=%d\n", name, current->pid);
     return 0;
@@ -236,48 +302,6 @@ int user_exec_current(const char *name)
 #else /* PLATFORM_ZYNQ */
 
 void *proc_kstack_base(struct proc *p);
-
-extern char _user_hello_start[];
-extern char _user_hello_end[];
-extern char _user_forktest_start[];
-extern char _user_forktest_end[];
-extern char _user_faulttest_start[];
-extern char _user_faulttest_end[];
-extern char _user_init_start[];
-extern char _user_init_end[];
-extern char _user_sh_start[];
-extern char _user_sh_end[];
-
-struct user_image {
-    const char *name;
-    uint8_t *start;
-    uint8_t *end;
-};
-
-static struct user_image images[] = {
-    {"hello", (uint8_t *)_user_hello_start, (uint8_t *)_user_hello_end},
-    {"forktest", (uint8_t *)_user_forktest_start, (uint8_t *)_user_forktest_end},
-    {"faulttest", (uint8_t *)_user_faulttest_start, (uint8_t *)_user_faulttest_end},
-    {"init", (uint8_t *)_user_init_start, (uint8_t *)_user_init_end},
-    {"sh", (uint8_t *)_user_sh_start, (uint8_t *)_user_sh_end},
-};
-
-void *proc_kstack_top(struct proc *p);
-
-static struct user_image *find_image(const char *name)
-{
-    for (uint64_t i = 0; i < sizeof(images) / sizeof(images[0]); i++) {
-        if (strcmp(images[i].name, name) == 0) {
-            return &images[i];
-        }
-    }
-    return 0;
-}
-
-static struct mm_struct *prepare_exec_image(struct user_image *img)
-{
-    return mm_create(img->start, (uint64_t)(img->end - img->start));
-}
 
 void forkret(void)
 {
@@ -302,8 +326,10 @@ static void build_user_frame(struct proc *p)
     /* 放在内核栈底部，避免 forkret/C 调用的栈增长覆盖 trap frame。 */
     p->tf = (struct trap_frame *)proc_kstack_base(p);
     memset(p->tf, 0, sizeof(*p->tf));
-    p->tf->pc = USER_BASE;
-    p->tf->sp = USER_STACK_TOP;
+    p->tf->pc = (uint32_t)p->mm->entry;
+    p->tf->sp = (uint32_t)p->mm->initial_sp;
+    p->tf->r[0] = p->mm->argc;
+    p->tf->r[1] = (uint32_t)p->mm->argv;
     p->tf->cpsr = 0x10;
     p->ctx.lr = (uint32_t)(uintptr_t)forkret;
     p->ctx.sp = (uint32_t)(uintptr_t)proc_kstack_top(p);
@@ -385,19 +411,12 @@ struct proc *proc_fork(void)
     return child;
 }
 
-int user_exec_current(const char *name)
+int user_exec_args(const char *name, unsigned argc, const char *const *argv)
 {
-    struct user_image *img = find_image(name);
-    struct mm_struct *mm;
     struct mm_struct *old = current->mm;
-
-    if (img == 0) {
-        return OS_ENOENT;
-    }
-    mm = prepare_exec_image(img);
-    if (!mm) {
-        return OS_ENOMEM;
-    }
+    int error;
+    struct mm_struct *mm = load_exec(name, argc, argv, &error);
+    if (!mm) return error;
 
     mm_switch_proc(current, mm);
     current->heap_pages = 0;
@@ -409,8 +428,10 @@ int user_exec_current(const char *name)
 
     /* 丢弃当前 SVC 帧，直接从新镜像入口返回用户态。 */
     memset(current->tf->r, 0, sizeof(current->tf->r));
-    current->tf->pc = USER_BASE;
-    current->tf->sp = USER_STACK_TOP;
+    current->tf->pc = (uint32_t)mm->entry;
+    current->tf->sp = (uint32_t)mm->initial_sp;
+    current->tf->r[0] = mm->argc;
+    current->tf->r[1] = (uint32_t)mm->argv;
     current->tf->lr = 0;
     current->tf->cpsr = 0x10;
     arm_enter_user(current->tf, proc_kstack_top(current));
@@ -521,6 +542,12 @@ static void address_space_selftest(struct proc *p)
 
     KASSERT(vm_lookup(p->pagetable, USER_STACK_TOP - 1, &pa, &flags) &&
             (flags & (VM_USER | VM_READ | VM_WRITE | VM_EXEC)) == (VM_USER | VM_READ | VM_WRITE));
+    KASSERT(vm_lookup(p->pagetable, p->mm->entry, &pa, &flags) &&
+            (flags & (VM_USER | VM_READ | VM_WRITE | VM_EXEC)) ==
+                (VM_USER | VM_READ | VM_EXEC));
+    KASSERT(copy_to_user(p->pagetable, p->mm->entry, &byte, 1) != 0);
+    int err = 0;
+    KASSERT(!mm_create("BAD", 3, 0, 0, &err) && err == OS_ENOEXEC);
     KASSERT(!vm_lookup(p->pagetable, guard, &pa, &flags));
     KASSERT(mm_find_area(p->mm, guard) == 0 &&
             copy_from_user(p->pagetable, &byte, guard, 1) != 0);
@@ -593,23 +620,23 @@ void user_lifecycle_selftest(void)
         panic("[verify] fork did not share the image");
     }
     struct pmm_page_info shared;
-    KASSERT(pmm_page_query(old_code, &shared) == 0 && shared.refs == 2);
+    KASSERT(pmm_page_query(stack, &shared) == 0 && shared.refs == 2);
     current = child;
-    char initial = *(const char *)(uintptr_t)old_code;
+    char initial = *(const char *)(uintptr_t)stack;
     char changed = (char)(initial ^ 0xff);
     pmm_test_begin(0);
-    KASSERT(copy_to_user(child->pagetable, USER_BASE, &changed, 1) != 0);
+    KASSERT(copy_to_user(child->pagetable, USER_STACK_TOP - PAGE_SIZE, &changed, 1) != 0);
     pmm_test_end();
-    KASSERT(vm_translate(child->pagetable, USER_BASE) == old_code &&
-            pmm_page_query(old_code, &shared) == 0 && shared.refs == 2);
-    KASSERT(copy_to_user(child->pagetable, USER_BASE, &changed, 1) == 0);
-    uint64_t new_code = vm_translate(child->pagetable, USER_BASE);
-    KASSERT(new_code != old_code && *(const char *)(uintptr_t)new_code == changed &&
-            *(const char *)(uintptr_t)old_code == initial);
-    KASSERT(pmm_page_query(old_code, &shared) == 0 && shared.refs == 1);
+    KASSERT(vm_translate(child->pagetable, USER_STACK_TOP - PAGE_SIZE) == stack &&
+            pmm_page_query(stack, &shared) == 0 && shared.refs == 2);
+    KASSERT(copy_to_user(child->pagetable, USER_STACK_TOP - PAGE_SIZE, &changed, 1) == 0);
+    uint64_t new_code = vm_translate(child->pagetable, USER_STACK_TOP - PAGE_SIZE);
+    KASSERT(new_code != stack && *(const char *)(uintptr_t)new_code == changed &&
+            *(const char *)(uintptr_t)stack == initial);
+    KASSERT(pmm_page_query(stack, &shared) == 0 && shared.refs == 1);
     current = parent;
-    KASSERT(copy_to_user(parent->pagetable, USER_BASE, &initial, 1) == 0 &&
-            vm_translate(parent->pagetable, USER_BASE) == old_code);
+    KASSERT(copy_to_user(parent->pagetable, USER_STACK_TOP - PAGE_SIZE, &initial, 1) == 0 &&
+            vm_translate(parent->pagetable, USER_STACK_TOP - PAGE_SIZE) == stack);
     kprintf("[verify] COW references and copy_to_user isolation ok\n");
     current = child;
     proc_exit_cleanup();

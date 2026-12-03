@@ -46,6 +46,31 @@ static void check_vfs(void)
 #endif
 
 #ifdef MONO_VERIFY
+#ifndef MONO_ROOT_VIRTIO
+static void check_elf_exec(void)
+{
+    const char *const args[] = {"/bin/hello", "argv-test", 0};
+    long fd = os_open("/tmp/invalid-elf", OS_O_WRONLY | OS_O_CREATE);
+    if (fd < 0 || os_write((int)fd, "bad", 3) != 3 ||
+        os_close((int)fd) != 0 || os_chmod("/tmp/invalid-elf", 0755) != 0 ||
+        os_exec("/tmp/invalid-elf") != OS_ENOEXEC || os_unlink("/tmp/invalid-elf") != 0) {
+        os_puts("[verify] invalid ELF handling FAILED\n");
+        os_exit(1);
+    }
+    long pid = os_fork();
+    if (pid == 0) {
+        (void)os_execv(args[0], args);
+        os_exit(1);
+    }
+    int32_t status = -1;
+    if (pid < 0 || os_waitpid(pid, &status, 0) != pid || status != 29) {
+        os_puts("[verify] ELF argv execution FAILED\n");
+        os_exit(1);
+    }
+    os_puts("[verify] ELF rejected invalid file and ran /bin/hello with argv\n");
+}
+#endif
+
 static void check_syscall_buffers(void)
 {
     char buf[2] = {0};
@@ -107,6 +132,32 @@ static void check_irq_preemption(void)
 }
 #endif
 
+static void run_path(char *path, char *args)
+{
+    const char *argv[9];
+    unsigned count = 1;
+    argv[0] = path;
+    while (*args) {
+        while (*args == ' ') ++args;
+        if (!*args) break;
+        if (count == 8) {
+            os_puts("too many arguments\n");
+            return;
+        }
+        argv[count++] = args;
+        while (*args && *args != ' ') ++args;
+        if (*args) *args++ = '\0';
+    }
+    argv[count] = 0;
+    long pid = os_fork();
+    if (pid == 0) {
+        (void)os_execv(path, argv);
+        os_puts("exec: failed\n");
+        os_exit(127);
+    }
+    if (pid < 0 || os_waitpid(pid, 0, 0) != pid) os_puts("fork/wait: failed\n");
+}
+
 int main(void)
 {
     char line[128];
@@ -114,6 +165,9 @@ int main(void)
 #ifdef MONO_VERIFY
     check_syscall_buffers();
     check_vfs();
+#ifndef MONO_ROOT_VIRTIO
+    check_elf_exec();
+#endif
 #endif
     prompt();
     for (;;) {
@@ -231,6 +285,8 @@ int main(void)
             }
         } else if (os_strcmp(cmd, "exit") == 0) {
             return 0;
+        } else if (*cmd == '/' || *cmd == '.') {
+            run_path(cmd, arg);
         } else {
             os_puts("sh: unknown command\n");
         }

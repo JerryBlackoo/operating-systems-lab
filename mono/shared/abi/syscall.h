@@ -52,6 +52,7 @@ enum {
     OS_EFAULT = -9,
     OS_ECHILD = -10,
     OS_EBUSY = -11,
+    OS_ENOEXEC = -12,
 };
 
 enum { OS_WNOHANG = 1 };

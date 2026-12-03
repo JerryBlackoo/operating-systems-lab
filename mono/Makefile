@@ -62,7 +62,7 @@ LLVM_OBJCOPY ?= llvm-objcopy
 USER_DIR := $(BUILD_DIR)/userland
 USER_PROGS := hello forktest faulttest init sh
 USER_ELFS := $(addprefix $(USER_DIR)/,$(addsuffix .elf,$(USER_PROGS)))
-USER_BINS := $(addprefix $(USER_DIR)/,$(addsuffix .bin,$(USER_PROGS)))
+USER_BINS := $(addprefix $(USER_DIR)/,$(addsuffix .exec,$(USER_PROGS)))
 
 OPT_release := -O2 -g
 OPT_debug := -Og -g3 -fno-omit-frame-pointer -DMONO_DEBUG=1
@@ -75,7 +75,7 @@ COMMON_CFLAGS := -ffreestanding -fno-builtin -fno-stack-protector \
 COMMON_SRCS := kernel/boot/boot.c kernel/lib/string.c kernel/lib/kprintf.c \
                kernel/proc/proc.c kernel/proc/thread.c kernel/proc/sched.c kernel/proc/user.c \
                kernel/sync/sem.c kernel/sync/mutex.c kernel/sync/wait.c kernel/sync/banker.c \
-               kernel/syscall/syscall.c kernel/mm/vm.c kernel/mm/trap_vm.c kernel/mm/uaccess.c kernel/mm/address_space.c \
+               kernel/syscall/syscall.c kernel/mm/vm.c kernel/mm/trap_vm.c kernel/mm/uaccess.c kernel/mm/address_space.c kernel/mm/elf.c \
                kernel/block/block.c kernel/block/ramdisk.c \
                kernel/fs/bio.c kernel/fs/fs.c kernel/fs/vfs.c kernel/fs/disk_sched.c \
                kernel/dev/device.c kernel/memory/pmm.c kernel/memory/heap.c
@@ -171,14 +171,12 @@ define USER_PROG_RULES
 $(USER_DIR)/$(1).elf: $(USER_START) userland/lib.c userland/lib.h \
                       shared/abi/syscall.h userland/$(1)/$(1).c userland/link.ld $(LD_LLD) Makefile
 	@mkdir -p $$(dir $$@)
-	$(CLANG) $(USER_CFLAGS) -Wl,-T,userland/link.ld $(LDFLAGS_EXTRA) \
+	$(CLANG) $(USER_CFLAGS) -Wl,-T,userland/link.ld,-z,max-page-size=4096 $(LDFLAGS_EXTRA) \
 	    --ld-path=$(LD_LLD) -fuse-ld=lld $(USER_START) userland/lib.c \
 	    userland/$(1)/$(1).c -o $$@
 
-# .bss 默认是 NOBITS，flat 二进制会丢弃它；标记为 load/contents 后
-# 镜像按零填充，内核 load_image 才能把 BSS 区间一起映射。
-$(USER_DIR)/$(1).bin: $(USER_DIR)/$(1).elf
-	$(LLVM_OBJCOPY) -O binary --set-section-flags .bss=alloc,load,contents $$< $$@
+$(USER_DIR)/$(1).exec: $(USER_DIR)/$(1).elf
+	$(LLVM_OBJCOPY) --strip-all $$< $$@
 endef
 
 $(foreach prog,$(USER_PROGS),$(eval $(call USER_PROG_RULES,$(prog))))
@@ -187,7 +185,7 @@ $(BUILD_DIR)/userland_blob.S: $(USER_BINS)
 	@mkdir -p $(dir $@)
 	@printf '.section .user,"a"\n' > $@
 	@for n in $(USER_PROGS); do \
-	    printf '.global _user_%s_start\n_user_%s_start:\n.incbin "%s/%s.bin"\n.global _user_%s_end\n_user_%s_end:\n' \
+	    printf '.global _user_%s_start\n_user_%s_start:\n.incbin "%s/%s.exec"\n.global _user_%s_end\n_user_%s_end:\n' \
 	        $$n $$n $(USER_DIR) $$n $$n $$n >> $@; \
 	done
 

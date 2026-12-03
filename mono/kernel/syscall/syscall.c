@@ -9,6 +9,7 @@
 #include "mm/trap_vm.h"
 #include "mm/vm.h"
 #include "mm/address_space.h"
+#include "mm/elf.h"
 #include "mm/uaccess.h"
 #include "proc/proc.h"
 #include "proc/user.h"
@@ -77,14 +78,29 @@ static int64_t sys_fork(void)
     return child->pid;
 }
 
-static int64_t sys_exec(uint64_t uva)
+static int64_t sys_exec(uint64_t uva, uint64_t vec)
 {
-    char name[32];
-
+    char name[VFS_PATH_MAX];
     if (copy_string_from_user(current->pagetable, name, uva, sizeof(name)) != 0) {
         return OS_EFAULT;
     }
-    return user_exec_current(name);
+    if (!vec) return user_exec_current(name);
+    char values[EXEC_ARG_MAX][EXEC_ARG_BYTES];
+    const char *args[EXEC_ARG_MAX];
+    for (unsigned i = 0; i <= EXEC_ARG_MAX; ++i) {
+        uintptr_t src;
+        if (!user_range_valid(vec, (i + 1) * sizeof(src)) ||
+            copy_from_user(current->pagetable, &src, vec + i * sizeof(src), sizeof(src)) != 0) {
+            return OS_EFAULT;
+        }
+        if (!src) return user_exec_args(name, i, args);
+        if (i == EXEC_ARG_MAX) return OS_EINVAL;
+        if (copy_string_from_user(current->pagetable, values[i], src, sizeof(values[i])) != 0) {
+            return OS_EFAULT;
+        }
+        args[i] = values[i];
+    }
+    return OS_EINVAL;
 }
 
 static int64_t sys_sbrk(int64_t delta)
@@ -550,7 +566,7 @@ int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
     case OS_SYS_FORK:
         return sys_fork();
     case OS_SYS_EXEC:
-        return sys_exec(a0);
+        return sys_exec(a0, a1);
     case OS_SYS_SBRK:
         return sys_sbrk((int64_t)a0);
     case OS_SYS_OPEN:

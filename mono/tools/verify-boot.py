@@ -37,6 +37,8 @@ def verify(args):
         b"[verify] orphan adopted and reaped by init shell",
         b"[verify] COW references and copy_to_user isolation ok",
         b"[bio] pattern rw ok",
+        b"[verify] ELF rejected invalid file and ran /bin/hello with argv",
+        b"[elf] file executable received argv and writable data",
         b"[verify] VFS relative paths permissions devfs and shared descriptors ok", b"[sync] prodcons ok count=1000",
         b"[verify] lifecycle rollback ok exec=", b"[verify] mapping ownership and rollback ok",
         b"[verify] semaphore FIFO and handoff ok rounds=4",
