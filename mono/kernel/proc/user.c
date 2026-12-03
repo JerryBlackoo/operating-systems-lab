@@ -157,7 +157,7 @@ void user_fault_init(void)
 
 void user_init_init(void)
 {
-    user_create("init", "init");
+    proc_register_reaper(user_create("init", "init"));
 }
 
 struct proc *proc_fork(void)
@@ -354,7 +354,7 @@ void user_fault_init(void)
 
 void user_init_init(void)
 {
-    user_create("init", "init");
+    proc_register_reaper(user_create("init", "init"));
 }
 
 struct proc *proc_fork(void)

@@ -2,6 +2,9 @@
 
 static void prompt(void)
 {
+    while (os_waitpid(-1, 0, OS_WNOHANG) > 0) {
+        /* init becomes shell and adopts orphan children. Reap between commands. */
+    }
     os_puts("sh> ");
 }
 
@@ -104,9 +107,39 @@ int main(void)
             long pid = os_fork();
             if (pid == 0) {
                 os_puts("fork_test: child\n");
-                os_exit(0);
+#ifdef MONO_VERIFY
+                long grandchild = os_fork();
+                if (grandchild == 0) {
+                    os_exit(37);
+                }
+                if (grandchild < 0) {
+                    os_exit(24);
+                }
+#endif
+                os_exit(23);
             } else if (pid > 0) {
                 os_puts("fork_test: parent\n");
+                int32_t status = -1;
+#ifdef MONO_VERIFY
+                if (os_waitpid(pid, (int32_t *)(uintptr_t)UINTPTR_MAX, 0) != OS_EFAULT) {
+                    os_puts("fork_test: failed status pointer check\n");
+                }
+#endif
+                if (os_waitpid(pid, &status, 0) != pid || status != 23) {
+                    os_puts("fork_test: failed waitpid\n");
+                } else {
+                    os_puts("fork_test: waitpid returned exit status 23\n");
+                }
+#ifdef MONO_VERIFY
+                int32_t orphan_status = -1;
+                if (os_wait(&orphan_status) <= 0 || orphan_status != 37 ||
+                    os_waitpid(-1, 0, OS_WNOHANG) != OS_ECHILD ||
+                    os_waitpid(0, 0, 0) != OS_EINVAL) {
+                    os_puts("[verify] orphan adoption FAILED\n");
+                } else {
+                    os_puts("[verify] orphan adopted and reaped by init shell\n");
+                }
+#endif
             } else {
                 os_puts("fork_test: failed\n");
             }

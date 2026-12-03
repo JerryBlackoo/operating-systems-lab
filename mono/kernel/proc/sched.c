@@ -63,8 +63,8 @@ void sched(void)
 
     for (int i = 0; i < MAX_PROCS; i++) {
         struct proc *p = proc_at(i);
-        if (p != 0 && p != current && p->state == PROC_ZOMBIE) {
-            /* 用户页已在 sys_exit 中释放；这里只回收 PCB 槽位。 */
+        if (p != 0 && p != current && p->state == PROC_ZOMBIE && !p->parent) {
+            /* Detached processes have no user-visible waiter. */
             proc_free(p);
         }
     }

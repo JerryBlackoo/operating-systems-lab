@@ -15,6 +15,9 @@ int main(void)
         os_puts("child: fork returned 0\n");
     } else if (pid > 0) {
         os_puts("parent: fork returned child pid\n");
+        if (os_waitpid(pid, 0, 0) != pid) {
+            return 1;
+        }
     } else {
         os_puts("fork failed\n");
     }

@@ -32,12 +32,14 @@ def verify(args):
         b"[verify] VMA guard and small user pages ok",
         b"[verify] user heap grow shrink regrow ok",
         b"[verify] shared zero and access-bit second chance ok",
+        b"[verify] PID wrap skips live process IDs",
+        b"[verify] orphan adopted and reaped by init shell",
         b"[verify] COW references and copy_to_user isolation ok",
         b"[bio] pattern rw ok", b"[sync] prodcons ok count=1000",
         b"[verify] lifecycle rollback ok exec=", b"[verify] mapping ownership and rollback ok",
         b"[verify] semaphore FIFO and handoff ok rounds=4",
         b"[verify] scheduler worker-a dispatches=", b"[verify] scheduler worker-b dispatches=",
-        b"fork_test: parent",
+        b"fork_test: parent", b"fork_test: waitpid returned exit status 23",
         b"[verify] user copy permissions and cross-page isolation ok",
         b"[verify] syscall bad pointers rejected without consuming file data",
     ]
@@ -46,7 +48,7 @@ def verify(args):
                          b"[verify] syscall copy into swapped heap ok",
                          b"[verify] indexed swap ok heap_pages=52 lookups_per_swapin=1"))
     if args.release:
-        required = [b"[boot] arch: ", b"fork_test: parent"]
+        required = [b"[boot] arch: ", b"fork_test: parent", b"fork_test: waitpid returned exit status 23"]
     cursor = 0
     stage = 0
     failure = "timed out"

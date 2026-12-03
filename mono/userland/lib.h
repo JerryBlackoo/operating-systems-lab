@@ -49,6 +49,16 @@ static inline long os_fork(void)
     return os_syscall3(OS_SYS_FORK, 0, 0, 0);
 }
 
+static inline long os_waitpid(long pid, int32_t *status, unsigned options)
+{
+    return os_syscall3(OS_SYS_WAITPID, pid, (long)status, (long)options);
+}
+
+static inline long os_wait(int32_t *status)
+{
+    return os_waitpid(-1, status, 0);
+}
+
 static inline long os_sbrk(long increment)
 {
     return os_syscall3(OS_SYS_SBRK, increment, 0, 0);

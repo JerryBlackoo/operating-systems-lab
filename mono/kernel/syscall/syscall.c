@@ -459,8 +459,8 @@ static int64_t sys_read(uint64_t fd, uint64_t uva, uint64_t len)
 /* ARM SVC 入口用 32 位寄存器传参；转成公共 64 位 ABI。 */
 int64_t arm_syscall_dispatch(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2)
 {
-    if (nr == OS_SYS_SBRK) {
-        /* sbrk 的增量是有符号 32 位；零扩展会把 -4096 变成巨大的正数。 */
+    if (nr == OS_SYS_SBRK || nr == OS_SYS_WAITPID) {
+        /* sbrk 的增量和 waitpid 选择器都是有符号 32 位。 */
         return syscall_dispatch(nr, (uint64_t)(int64_t)(int32_t)a0, a1, a2);
     }
     return syscall_dispatch(nr, a0, a1, a2);
@@ -500,14 +500,10 @@ int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
         return sys_write(a0, a1, a2);
     case OS_SYS_READ:
         return sys_read(a0, a1, a2);
-    case OS_SYS_EXIT: {
-        current->exit_code = (int)a0;
-        vm_stats_print();
-        proc_exit_cleanup();
-        current->state = PROC_ZOMBIE;
-        yield();
-        return 0;
-    }
+    case OS_SYS_EXIT:
+        proc_terminate((int)a0);
+    case OS_SYS_WAITPID:
+        return proc_wait((int64_t)a0, a1, a2);
     case OS_SYS_FORK:
         return sys_fork();
     case OS_SYS_EXEC:

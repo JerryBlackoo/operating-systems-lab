@@ -45,6 +45,7 @@ void boot_selftest_before_irq(void)
     fs_selftest();
     dev_selftest();
     disk_sched_selftest();
+    proc_pid_selftest();
     user_lifecycle_selftest();
     proc_dump();
 }

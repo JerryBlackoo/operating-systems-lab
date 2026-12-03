@@ -159,10 +159,5 @@ __attribute__((noreturn)) void arm_user_fault_kill(const char *name,
     console_write_hex(spsr);
     console_write("\n");
 
-    current->exit_code = -1;
-    proc_exit_cleanup();
-    current->state = PROC_ZOMBIE;
-    for (;;) {
-        yield();
-    }
+    proc_terminate(-1);
 }

@@ -44,13 +44,7 @@ static void kill_current_user(uint64_t cause, uint64_t epc)
     console_write_hex(cause);
     console_write("\n");
 
-    current->exit_code = -1;
-    proc_exit_cleanup();
-    current->state = PROC_ZOMBIE;
-    vm_stats_print();
-    for (;;) {
-        yield();
-    }
+    proc_terminate(-1);
 }
 
 void trap_dispatch(struct trap_frame *tf)
@@ -104,12 +98,7 @@ void trap_dispatch(struct trap_frame *tf)
         console_write(" va=");
         console_write_hex(stval);
         console_write("\n");
-        current->exit_code = -1;
-        proc_exit_cleanup();
-        current->state = PROC_ZOMBIE;
-        vm_stats_print();
-        yield();
-        return;
+        proc_terminate(-1);
     }
 
     /* 非缺页的 U-mode 异常（非法指令、ebreak、未对齐、访问错误等）

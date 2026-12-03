@@ -64,6 +64,7 @@ struct proc {
     int is_user;
     int exit_code;
     int wait_pid;
+    int waiting_for_child;
     struct proc *parent;
     int fd[8];
     int heap_pages;     /* 当前进程已驻留的堆页数（RISC-V 请求分页用） */
@@ -90,6 +91,12 @@ unsigned proc_slot_index(const struct proc *p);
 /* 启动时创建的 idle 线程；调度器在没有就绪任务时回退到它。 */
 struct proc *proc_idle(void);
 void proc_dump(void);
+#ifdef MONO_VERIFY
+void proc_pid_selftest(void);
+#endif
+void proc_register_reaper(struct proc *p);
+void proc_terminate(int status) __attribute__((noreturn));
+int64_t proc_wait(int64_t pid, uint64_t status_addr, uint64_t options);
 
 struct proc *thread_create(const char *name, void (*fn)(void));
 void thread_trampoline(void);

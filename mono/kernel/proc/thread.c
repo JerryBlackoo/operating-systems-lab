@@ -38,12 +38,7 @@ struct proc *thread_create(const char *name, void (*fn)(void))
 
 void thread_exit(void)
 {
-    arch_intr_disable();
-    current->state = PROC_ZOMBIE;
-    sched();
-    kprintf("[proc] thread_exit returned unexpectedly\n");
-    for (;;) {
-    }
+    proc_terminate(0);
 }
 
 void idle_loop(void)
