@@ -68,6 +68,11 @@ jobs:
       - name: Run the opt-in ARM data-cache build
         if: matrix.arch == 'arm'
         run: make -C mono -j2 ARCH=arm ARM_DCACHE=1 MODE=verify STRICT=1 verify
+      - name: Exercise FPGA GPIO mock and cross-build the board driver
+        if: matrix.arch == 'arm'
+        run: |
+          make -C mono -j2 ARCH=arm FPGA_DEMO=mock MODE=verify STRICT=1 verify
+          make -C mono -j2 ARCH=arm FPGA_DEMO=zynq-gpio MODE=release STRICT=1 bin
       - name: Package Z7-Lite validation image
         if: matrix.arch == 'arm'
         run: |

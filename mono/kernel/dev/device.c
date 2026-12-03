@@ -1,6 +1,9 @@
 #include "dev/device.h"
 
 #include "lib/kprintf.h"
+#if defined(MONO_FPGA_MOCK) || defined(MONO_FPGA_ZYNQ)
+#include "drivers/fpga/axi_gpio.h"
+#endif
 #include "lib/string.h"
 
 static int null_read(void *buf, uint32_t len)
@@ -32,6 +35,9 @@ struct devsw devices[] = {
     {"console", 0, 0},
     {"null", null_read, null_write},
     {"zero", zero_read, zero_write},
+#if defined(MONO_FPGA_MOCK) || defined(MONO_FPGA_ZYNQ)
+    {"fpga0", fpga_gpio_read, fpga_gpio_write},
+#endif
 };
 
 const int device_count = (int)(sizeof(devices) / sizeof(devices[0]));

@@ -116,3 +116,7 @@ Shell 支持 `ls`、`cd`、单级管道、空格分隔的 `<`/`>`、末尾 `&`�
 内核用统一 IRQ 注册/派发、时钟驱动和有序 MMIO。启动顺序为登记表、架构异常/控制器、内存、设备、进程，再开时钟和全局 IRQ。ARM 的 GIC 负责注册路由、claim 与 EOI；RISC-V 暂接 SBI timer，不声称具备 PLIC 外设路由。UART 与 VirtIO 使用同一 MMIO 接口，设备探测按平台后端执行，不假设完整设备树枚举。
 
 ARM 每次更新页表执行 cache clean 和所需 TLB/屏障；新 L1/L2 在交给硬件前刷写。可执行页在装载及复制时同步指令流。仅在 `ARCH=arm ARM_DCACHE=1` 启用数据缓存并单独产物，默认真机镜像仍保持 D-cache 关闭。CI 只验证 QEMU 中此配置能启动、缺页、调度并运行用户程序；真正的缓存与 DMA 一致性必须用 Z7-Lite 验收，不能以 QEMU 代替。
+
+## G29：Z7-Lite PL 软件接入与上板验收（实板待完成）
+
+ARM 实现可选 AXI GPIO 驱动、可配置 PL MMIO 和 GIC SPI 路由，以及受输出位掩码约束的 `/dev/fpga0`。默认 build 不触碰 PL。CI 另起 mock registers 镜像，经用户系统调用验证值和中断计数，并交叉构建真实 GPIO 版本。参考 [Z7-Lite FPGA GPIO 验收](z7-lite-fpga-gpio.md)。真机启动、PL 引脚与中断、SD/MMC 原生持久化及 DMA 一致性尚未走通，不能标记 G29 或 Release 1.0 完成。

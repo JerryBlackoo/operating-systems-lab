@@ -411,6 +411,16 @@ int main(void)
 #ifdef MONO_VERIFY
     check_syscall_buffers();
     check_pipe();
+#ifdef MONO_FPGA_MOCK
+    long fpga = os_open("/dev/fpga0", OS_O_RDONLY);
+    struct os_fpga_gpio_state gpio;
+    if (fpga < 0 || os_read((int)fpga, &gpio, sizeof(gpio)) != sizeof(gpio) ||
+        gpio.value != 1 || gpio.irq_events != 1 || os_close((int)fpga) != 0) {
+        os_puts("[verify] fpga0 devfs FAILED\n");
+        os_exit(1);
+    }
+    os_puts("[verify] user read /dev/fpga0 mock state and IRQ count\n");
+#endif
     check_vfs();
 #ifndef MONO_ROOT_VIRTIO
     check_elf_exec();

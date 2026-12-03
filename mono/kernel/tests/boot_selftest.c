@@ -1,6 +1,9 @@
 #include "tests/boot_selftest.h"
 
 #include "console.h"
+#ifdef MONO_FPGA_MOCK
+#include "drivers/fpga/axi_gpio.h"
+#endif
 #ifndef PLATFORM_ZYNQ
 #include "block/virtio_blk.h"
 #endif
@@ -53,6 +56,9 @@ void boot_selftest_before_irq(void)
 #endif
     fs_selftest();
     dev_selftest();
+#ifdef MONO_FPGA_MOCK
+    fpga_gpio_selftest();
+#endif
     disk_sched_selftest();
     proc_pid_selftest();
     sched_policy_selftest();

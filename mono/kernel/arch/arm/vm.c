@@ -97,6 +97,9 @@ static void map_kernel(uint32_t *l1)
     /* UART0 与 GIC/私有定时器，设备内存。 */
     l1[0xE0000000u >> 20] = section_desc(0xE0000000u, 1, 0, 0, 1);
     l1[0xF8F00000u >> 20] = section_desc(0xF8F00000u, 1, 0, 0, 1);
+#ifdef MONO_FPGA_ZYNQ
+    l1[MONO_FPGA_GPIO_BASE >> 20] = section_desc(MONO_FPGA_GPIO_BASE, 1, 0, 0, 1);
+#endif
 }
 
 static void clean_range(const void *start, uint32_t len)

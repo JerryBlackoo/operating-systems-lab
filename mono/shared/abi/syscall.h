@@ -84,6 +84,12 @@ struct os_stat {
     uint32_t mode;
 };
 
+/* /dev/fpga0: read this pair, write an exact little-endian uint32_t output. */
+struct os_fpga_gpio_state {
+    uint32_t value;
+    uint32_t irq_events;
+};
+
 struct os_dirent {
     uint32_t ino;
     uint32_t type;

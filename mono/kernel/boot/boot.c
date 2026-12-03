@@ -1,5 +1,8 @@
 #include "arch.h"
 #include "clock/clock.h"
+#if defined(MONO_FPGA_MOCK) || defined(MONO_FPGA_ZYNQ)
+#include "drivers/fpga/axi_gpio.h"
+#endif
 #include "console.h"
 #include "irq/irq.h"
 #include "fs/bio.h"
@@ -41,6 +44,9 @@ void kmain(void)
     memory_init();
     vm_init();
     vm_fault_init();
+#if defined(MONO_FPGA_MOCK) || defined(MONO_FPGA_ZYNQ)
+    KASSERT(fpga_gpio_init() == 0);
+#endif
 
     bio_init();
 #ifdef MONO_ROOT_VIRTIO
