@@ -62,6 +62,9 @@ jobs:
           for policy in fcfs sjf srtf priority mlfq edf; do
             make -C mono -j2 ARCH=${{ matrix.arch }} MODE=verify STRICT=1 SCHED="$policy" verify
           done
+      - name: Reboot using a persistent VirtIO filesystem
+        if: matrix.arch == 'riscv'
+        run: make -C mono -j2 STRICT=1 verify-persist
       - name: Package Z7-Lite validation image
         if: matrix.arch == 'arm'
         run: |

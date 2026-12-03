@@ -35,6 +35,7 @@ enum {
     OS_SYS_GETDENTS = 0x0017,
     OS_SYS_CHDIR = 0x0018,
     OS_SYS_CHMOD = 0x0019,
+    OS_SYS_SYNC  = 0x001a,
     OS_SYS_VERIFY_IRQ_PREEMPTIONS = 0x7ff0,
 };
 

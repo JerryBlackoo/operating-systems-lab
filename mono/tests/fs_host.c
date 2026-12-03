@@ -70,6 +70,30 @@ static void full_disk_regression(void)
     assert(recovered >= 0 && fs_lookup("/tmp/retry") == recovered);
 }
 
+static void mount_regression(void)
+{
+    bio_init();
+    fs_init();
+    int ino = fs_create("/retained", 1);
+    assert(ino >= 0 && fs_write(ino, 0, "yes", 3) == 3);
+    struct block_device *ram = bio_device();
+    unsigned char bitmap[BLOCK_SIZE];
+    assert(block_read(ram, 1, bitmap) == 0);
+    bitmap[(unsigned)ino / 8] &= (uint8_t)~(1u << (ino % 8));
+    assert(block_write(ram, 1, bitmap) == 0);
+    assert(bio_attach(ram) == 0 && fs_mount() == 0);
+    assert(block_read(ram, 1, bitmap) == 0 && (bitmap[(unsigned)ino / 8] & (1u << (ino % 8))));
+    char out[3];
+    assert(fs_lookup("/retained") == ino && fs_read(ino, 0, out, 3) == 3 && memcmp(out, "yes", 3) == 0);
+
+    assert(block_read(ram, 0, bitmap) == 0);
+    bitmap[0] ^= 0xff;
+    unsigned char old = bitmap[0];
+    assert(block_write(ram, 0, bitmap) == 0);
+    assert(bio_attach(ram) == 0 && fs_mount() != 0);
+    assert(block_read(ram, 0, bitmap) == 0 && bitmap[0] == old);
+}
+
 int main(void)
 {
     bio_init();
@@ -124,6 +148,7 @@ int main(void)
     assert(fs_truncate(file) == 0);
     assert(fs_read(file, 0, data, sizeof(data)) == 0);
     full_disk_regression();
+    mount_regression();
     puts("PASS: FS bounds, short write, sparse read, full-disk rollback, and pinned buffer cache");
     return 0;
 }

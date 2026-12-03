@@ -92,3 +92,9 @@ RISC-V QEMU virt 增加 VirtIO 1.2 Modern MMIO 块设备驱动，握手并协商
 VFS 从 cwd 逐级解析路径，支持相对路径及 `.`、`..`，跨过 root 与只读结构的 devfs 挂载点。文件对象和 fdtable 分离；dup 与 fork 共用打开文件位置，cwd 按 inode 而不是路径继承。实现 stat、unlink、rmdir、rename、lseek、dup、getdents、chdir 和 chmod。打开文件可在 unlink 后继续读写，最后一个打开引用释放后才回收 inode 和数据块。移除非空或正被进程当作 cwd 的目录失败；rename 不覆盖目标，拒绝目录循环；仅有单用户 mode 位权限，没有 UID/GID、硬链接和挂载命名空间。
 
 OSFS v2 每 inode 有八个直接块和一个间接块，同时支持稀疏内容、边界短写、截断回收；镜像工具同步更新版本及布局。主机测试跨直接/间接边界和文件上限；QEMU 通过真实 syscall 覆盖跨目录改名、权限、删除后持有 fd、共享偏移、devfs 枚举。G25 才切换到已格式化设备并验证重启落盘。
+
+## G25：持久根文件系统与重启恢复
+
+默认 RAM 根按原方式显式初始化。RISC-V 可用 `make ROOTDEV=virtio` 构建持久根；只挂载现有 OSFS v2，缺盘、无效超级块或不一致的目录树拒绝启动，不会擅自格式化。明确创建新镜像需 `python3 tools/mkfs.py <new.img>`，已有文件不被覆盖。支持 `sync`/VirtIO FLUSH。挂载先验证几何布局、根目录和树结构，检查循环、重复名字、重复块、父关系与边界；从可达 inode 重建分配图，回收因断电留下的不可达 inode 和泄漏位图。不能归因的结构冲突拒绝挂载；还没有 redo journal，不承诺跨多块 rename 或掉电写入具有事务原子性。
+
+`make verify-persist` 在独占临时盘上运行两次 QEMU：首启恢复不可达 inode 后写入并 flush，重启后实际读回；另验证损坏超级块的盘未被改写。主机测试还验证位图缺项可恢复；ARM 暂在 RAM 层复用同一 OSFS 逻辑，真机 SD/MMC 保留到硬件阶段。

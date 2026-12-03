@@ -45,9 +45,11 @@ void boot_selftest_before_irq(void)
     pmm_selftest();
     heap_selftest();
     vm_selftest();
+#ifndef MONO_ROOT_VIRTIO
     bio_selftest();
 #ifndef PLATFORM_ZYNQ
     virtio_blk_selftest();
+#endif
 #endif
     fs_selftest();
     dev_selftest();

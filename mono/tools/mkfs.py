@@ -60,8 +60,8 @@ def main() -> int:
         VERSION,
     )
 
-    # inode bitmap: root + motd
-    image[block(INODE_BITMAP)] = 0b11
+    # inode bitmap: root + motd + tmp
+    image[block(INODE_BITMAP)] = 0b111
 
     # data bitmap: /motd 数据块 + 紧随其后的根目录块
     for i in range(motd_blocks + 1):
@@ -75,11 +75,13 @@ def main() -> int:
         for i, value in enumerate(direct[:8]):
             struct.pack_into("<I", image, offset + 8 + i * 4, value)
 
-    inode(0, 2, 32, [root_block])  # root directory, one 32-byte entry
+    inode(0, 2, 64, [root_block])  # root directory: two 32-byte entries
     inode(1, 1, len(motd), list(range(DATA_START, DATA_START + motd_blocks)))
 
-    # root directory entry: name[28] + ino
-    entry = struct.pack("<28sI", b"motd", 1)
+    inode(2, 2, 0, [])
+
+    # root directory entries: name[28] + ino
+    entry = struct.pack("<28sI28sI", b"motd", 1, b"tmp", 2)
     image[block(root_block) : block(root_block) + len(entry)] = entry
 
     # /motd contents
@@ -89,7 +91,7 @@ def main() -> int:
         image[start : start + len(chunk)] = chunk
 
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
-    with open(args.output, "wb") as f:
+    with open(args.output, "xb") as f:
         f.write(image)
     print(f"wrote {args.output}: {len(image)} bytes, motd={len(motd)} bytes")
     return 0

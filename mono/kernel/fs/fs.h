@@ -35,7 +35,9 @@ struct file {
     int flags;
 };
 
-void fs_init(void);
+void fs_init(void); /* explicitly format the volatile RAM root */
+int fs_mount(void);
+int fs_sync(void);
 void fs_selftest(void);
 
 int fs_lookup(const char *path);

@@ -22,6 +22,7 @@ struct buf *bread(uint32_t blockno);
 int bwrite(struct buf *b);
 /* Attach a different block device only when no buffers are borrowed. */
 int bio_attach(struct block_device *dev);
+struct block_device *bio_device(void);
 void brelse(struct buf *b);
 void bio_selftest(void);
 

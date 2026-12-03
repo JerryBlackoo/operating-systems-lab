@@ -32,7 +32,16 @@ SCHED_edf := 6
 ifeq ($(SCHED_$(SCHED)),)
 $(error unsupported SCHED=$(SCHED))
 endif
-BUILD_DIR := build/$(ARCH)$(if $(filter-out release,$(MODE)),-$(MODE))$(if $(filter-out rr,$(SCHED)),-$(SCHED))
+ROOTDEV ?= ram
+ifeq ($(ROOTDEV),virtio)
+ifneq ($(ARCH),riscv)
+$(error ROOTDEV=virtio currently requires ARCH=riscv)
+endif
+ROOT_FLAGS := -DMONO_ROOT_VIRTIO=1
+else ifneq ($(ROOTDEV),ram)
+$(error unsupported ROOTDEV=$(ROOTDEV))
+endif
+BUILD_DIR := build/$(ARCH)$(if $(filter-out release,$(MODE)),-$(MODE))$(if $(filter-out rr,$(SCHED)),-$(SCHED))$(if $(filter-out ram,$(ROOTDEV)),-$(ROOTDEV))
 KERNEL := $(BUILD_DIR)/kernel.elf
 VERIFY_LOG ?= $(BUILD_DIR)/verify-boot.log
 ifeq ($(MODE),verify)
@@ -61,7 +70,7 @@ OPT_verify := -O2 -g -DMONO_VERIFY=1 -DMONO_VERIFY_REV=\"$(VERIFY_REV)\"
 WARN_FLAGS := -Wall -Wextra $(if $(filter 1,$(STRICT)),-Werror)
 COMMON_CFLAGS := -ffreestanding -fno-builtin -fno-stack-protector \
                  -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables \
-                 -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) -DMONO_SCHED_POLICY=$(SCHED_$(SCHED)) -Ikernel -I.
+                 -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) $(ROOT_FLAGS) -DMONO_SCHED_POLICY=$(SCHED_$(SCHED)) -Ikernel -I.
 
 COMMON_SRCS := kernel/boot/boot.c kernel/lib/string.c kernel/lib/kprintf.c \
                kernel/proc/proc.c kernel/proc/thread.c kernel/proc/sched.c kernel/proc/user.c \
@@ -121,7 +130,7 @@ DEPFLAGS := -MMD -MP
 LDFLAGS := -nostdlib -Wl,-T,$(LDSCRIPT) -Wl,-Map,$(BUILD_DIR)/kernel.map $(LDFLAGS_EXTRA)
 
 USER_CFLAGS := $(USER_ARCH_CFLAGS) -ffreestanding -fno-builtin -fno-pie \
-               -fno-stack-protector -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) -DMONO_SCHED_POLICY=$(SCHED_$(SCHED)) -I.
+               -fno-stack-protector -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) $(ROOT_FLAGS) -DMONO_SCHED_POLICY=$(SCHED_$(SCHED)) -I.
 
 OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SRCS)) \
         $(patsubst %.S,$(BUILD_DIR)/%.o,$(ASM_SRCS)) \
@@ -203,6 +212,15 @@ else
 verify:
 	$(MAKE) MODE=verify ARCH=$(ARCH) verify
 endif
+
+ifeq ($(ROOTDEV),virtio)
+verify-persist: $(KERNEL)
+	$(PYTHON) tools/verify-persist.py -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
+else
+verify-persist:
+	$(MAKE) ARCH=riscv MODE=release ROOTDEV=virtio verify-persist
+endif
+.PHONY: verify-persist
 
 # Absolute linker symbol mirrors the production linker without allocating physical RAM.
 PMM_HOST := build/host/pmm-$(ARCH)

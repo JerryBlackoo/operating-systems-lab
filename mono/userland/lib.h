@@ -108,6 +108,9 @@ static inline long os_getdents(int fd, struct os_dirent *out, unsigned long len)
 static inline long os_chmod(const char *path, unsigned mode)
 { return os_syscall3(OS_SYS_CHMOD, (long)path, mode, 0); }
 
+static inline long os_sync(void)
+{ return os_syscall3(OS_SYS_SYNC, 0, 0, 0); }
+
 static inline void os_ps(void)
 {
     os_syscall3(OS_SYS_PS, 0, 0, 0);

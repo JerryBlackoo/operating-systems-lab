@@ -27,6 +27,11 @@ int bio_attach(struct block_device *dev)
     return BLOCK_OK;
 }
 
+struct block_device *bio_device(void)
+{
+    return disk;
+}
+
 void bio_init(void)
 {
     block_init();

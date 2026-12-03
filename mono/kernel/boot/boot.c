@@ -2,6 +2,9 @@
 #include "clock/clock.h"
 #include "console.h"
 #include "fs/bio.h"
+#ifdef MONO_ROOT_VIRTIO
+#include "block/virtio_blk.h"
+#endif
 #include "fs/fs.h"
 #include "lib/kprintf.h"
 #include "memory/memory.h"
@@ -38,7 +41,14 @@ void kmain(void)
     vm_fault_init();
 
     bio_init();
+#ifdef MONO_ROOT_VIRTIO
+    struct block_device *disk = virtio_blk_init();
+    if (!disk || bio_attach(disk) != 0 || fs_mount() != 0) {
+        panic("OSFS mount refused; disk was not formatted");
+    }
+#else
     fs_init();
+#endif
 
     proc_init();
 #ifdef MONO_VERIFY

@@ -562,6 +562,8 @@ int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
         return sys_path(nr, a0, a1);
     case OS_SYS_DUP:
         return sys_dup(a0);
+    case OS_SYS_SYNC:
+        return fs_sync();
     case OS_SYS_LSEEK:
         return sys_lseek(a0, (int64_t)a1, a2);
     case OS_SYS_GETDENTS:

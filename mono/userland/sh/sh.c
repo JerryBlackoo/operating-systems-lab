@@ -151,7 +151,7 @@ int main(void)
         }
 
         if (os_strcmp(cmd, "help") == 0) {
-            os_puts("commands: help ps cat echo fork_test mkdir exit\n");
+            os_puts("commands: help ps cat echo fork_test mkdir exit write sync\n");
         } else if (os_strcmp(cmd, "ps") == 0) {
             os_ps();
         } else if (os_strcmp(cmd, "cat") == 0) {
@@ -214,6 +214,21 @@ int main(void)
             }
         } else if (os_strcmp(cmd, "mkdir") == 0) {
             os_puts(os_mkdir(arg) == 0 ? "mkdir: ok\n" : "mkdir: failed\n");
+        } else if (os_strcmp(cmd, "sync") == 0) {
+            os_puts(os_sync() == 0 ? "sync: ok\n" : "sync: failed\n");
+        } else if (os_strcmp(cmd, "write") == 0) {
+            char *value = arg;
+            while (*value && *value != ' ') ++value;
+            if (!*value) {
+                os_puts("usage: write <file> <text>\n");
+            } else {
+                *value++ = '\0';
+                long fd = os_open(arg, OS_O_WRONLY | OS_O_CREATE | OS_O_TRUNC);
+                long len = (long)os_strlen(value);
+                int ok = fd >= 0 && os_write((int)fd, value, (unsigned long)len) == len;
+                if (fd >= 0 && os_close((int)fd) != 0) ok = 0;
+                os_puts(ok ? "write: ok\n" : "write: failed\n");
+            }
         } else if (os_strcmp(cmd, "exit") == 0) {
             return 0;
         } else {
