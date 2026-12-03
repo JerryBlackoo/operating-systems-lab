@@ -1,4 +1,5 @@
 #include "lib.h"
+#include <stddef.h>
 
 unsigned long os_strlen(const char *s)
 {
@@ -41,3 +42,29 @@ void os_putchar(char c)
 {
     os_write(1, &c, 1);
 }
+
+/* Clang may lower aggregate initialization to memory calls even in freestanding
+ * mode. These libc ABI shims are local to each user program. */
+void *memset(void *dst, int byte, size_t n)
+{
+    volatile unsigned char *out = dst;
+    for (size_t i = 0; i < n; ++i) out[i] = (unsigned char)byte;
+    return dst;
+}
+
+void *memcpy(void *dst, const void *src, size_t n)
+{
+    volatile unsigned char *out = dst;
+    const unsigned char *in = src;
+    for (size_t i = 0; i < n; ++i) out[i] = in[i];
+    return dst;
+}
+
+#ifdef PLATFORM_ZYNQ
+void __aeabi_memclr(void *dst, size_t n) { (void)memset(dst, 0, n); }
+void __aeabi_memclr4(void *dst, size_t n) { (void)memset(dst, 0, n); }
+void __aeabi_memclr8(void *dst, size_t n) { (void)memset(dst, 0, n); }
+void __aeabi_memcpy(void *dst, const void *src, size_t n) { (void)memcpy(dst, src, n); }
+void __aeabi_memcpy4(void *dst, const void *src, size_t n) { (void)memcpy(dst, src, n); }
+void __aeabi_memcpy8(void *dst, const void *src, size_t n) { (void)memcpy(dst, src, n); }
+#endif
