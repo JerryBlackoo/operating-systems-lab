@@ -15,4 +15,6 @@ struct trap_frame {
     uint32_t cpsr;
 };
 
+void arm_enter_user(struct trap_frame *tf, void *stack_top) __attribute__((noreturn));
+
 #endif

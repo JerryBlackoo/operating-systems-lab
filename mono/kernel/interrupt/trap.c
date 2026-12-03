@@ -1,15 +1,15 @@
 #include "arch/riscv/trap.h"
 
 #include "arch/riscv/csr.h"
-#include "clock/clock.h"
+#include "irq/irq.h"
 #include "console.h"
 #include "exception/exception.h"
 #include "mm/trap_vm.h"
 #include "proc/proc.h"
 #include "syscall/syscall.h"
+#include "shared/abi/syscall.h"
 
 #define SCAUSE_INTERRUPT (1UL << 63)
-#define INTERRUPT_S_TIMER 5UL
 
 void trap_init(void)
 {
@@ -44,13 +44,7 @@ static void kill_current_user(uint64_t cause, uint64_t epc)
     console_write_hex(cause);
     console_write("\n");
 
-    current->exit_code = -1;
-    proc_exit_cleanup();
-    current->state = PROC_ZOMBIE;
-    vm_stats_print();
-    for (;;) {
-        yield();
-    }
+    proc_terminate(-1);
 }
 
 void trap_dispatch(struct trap_frame *tf)
@@ -67,8 +61,7 @@ void trap_dispatch(struct trap_frame *tf)
     if ((scause & SCAUSE_INTERRUPT) != 0) {
         uint64_t code = scause & ~SCAUSE_INTERRUPT;
 
-        if (code == INTERRUPT_S_TIMER) {
-            clock_handle_interrupt();
+        if (code < 128 && irq_handle((unsigned)code)) {
             if (sched_need_resched() != 0) {
                 sched_clear_need_resched();
                 yield();
@@ -86,7 +79,9 @@ void trap_dispatch(struct trap_frame *tf)
 
     if (scause == 8 || scause == 9) {
         tf->sepc += 4;
-        tf->x[10] = (uint64_t)syscall_dispatch(tf->x[17], tf->x[10], tf->x[11], tf->x[12]);
+        uint64_t nr = tf->x[17];
+        int64_t result = syscall_dispatch(nr, tf->x[10], tf->x[11], tf->x[12]);
+        if (nr != OS_SYS_EXEC || result != 0) tf->x[10] = (uint64_t)result;
         return;
     }
 
@@ -104,12 +99,7 @@ void trap_dispatch(struct trap_frame *tf)
         console_write(" va=");
         console_write_hex(stval);
         console_write("\n");
-        current->exit_code = -1;
-        proc_exit_cleanup();
-        current->state = PROC_ZOMBIE;
-        vm_stats_print();
-        yield();
-        return;
+        proc_terminate(-1);
     }
 
     /* 非缺页的 U-mode 异常（非法指令、ebreak、未对齐、访问错误等）

@@ -1,6 +1,6 @@
 #include "arch.h"
 
-#include "arch/arm/irq.h"
+#include "drivers/irq/gic.h"
 #include "console.h"
 
 const char *arch_name(void)
@@ -17,7 +17,16 @@ void arch_init(void)
 {
     gic_init();
     console_write("[irq] GIC distributor 0xf8f01000, CPU interface 0xf8f00100\n");
-    console_write("[irq] private timer interrupt 29 enabled\n");
+}
+
+int arch_irq_route(unsigned line)
+{
+    return gic_route(line);
+}
+
+void arch_mmio_barrier(void)
+{
+    __asm__ volatile("dmb sy" ::: "memory");
 }
 
 void arch_irq_enable(void)

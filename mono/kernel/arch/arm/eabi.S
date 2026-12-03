@@ -38,3 +38,46 @@ __aeabi_uidivmod:
     ldr     r1, [sp, #4]        @ rem
     add     sp, sp, #8
     pop     {r4, pc}
+
+/* Compiler-generated ARM EABI memory calls use 32-bit size_t; the common
+ * freestanding string.c interface takes a uint64_t length (r2:r3 on ARM). */
+    .globl __aeabi_memclr
+    .globl __aeabi_memclr4
+    .globl __aeabi_memclr8
+__aeabi_memclr:
+__aeabi_memclr4:
+__aeabi_memclr8:
+    mov     r2, r1
+    mov     r1, #0
+    mov     r3, #0
+    b       memset
+
+    .globl __aeabi_memset
+    .globl __aeabi_memset4
+    .globl __aeabi_memset8
+__aeabi_memset:
+__aeabi_memset4:
+__aeabi_memset8:
+    mov     r3, r1
+    mov     r1, r2
+    mov     r2, r3
+    mov     r3, #0
+    b       memset
+
+    .globl __aeabi_memcpy
+    .globl __aeabi_memcpy4
+    .globl __aeabi_memcpy8
+__aeabi_memcpy:
+__aeabi_memcpy4:
+__aeabi_memcpy8:
+    mov     r3, #0
+    b       memcpy
+
+    .globl __aeabi_memmove
+    .globl __aeabi_memmove4
+    .globl __aeabi_memmove8
+__aeabi_memmove:
+__aeabi_memmove4:
+__aeabi_memmove8:
+    mov     r3, #0
+    b       memmove

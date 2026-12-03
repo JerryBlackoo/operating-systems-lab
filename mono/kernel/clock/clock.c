@@ -1,39 +1,44 @@
 #include "clock/clock.h"
 
-#include "arch/riscv/csr.h"
-#include "arch/riscv/sbi.h"
+#include "arch.h"
 #include "console.h"
+#include "irq/irq.h"
+#include "lib/kprintf.h"
 #include "proc/proc.h"
 #include "syscall/syscall.h"
-
-/* QEMU virt 的 timebase 为 10 MHz，10 ms = 100,000 tick。 */
-#define TIMER_INTERVAL 100000UL
-#define TIMER_LOG_LIMIT 3UL
+#include "trace/trace.h"
 
 static uint64_t ticks;
 
-void clock_init(void)
+static void timer_irq(void *context)
 {
-    ticks = 0;
-    sbi_set_timer(csr_read(time) + TIMER_INTERVAL);
-    console_write("[clock] timer armed, interval 10 ms (timebase 10 MHz)\n");
-}
-
-void clock_handle_interrupt(void)
-{
+    (void)context;
+#ifdef MONO_TRACE
+    trace_sample(TRACE_TIMER_LAG, arch_timer_lag());
+#endif
+    arch_timer_ack();
     ticks++;
-    sbi_set_timer(csr_read(time) + TIMER_INTERVAL);
     sched_tick();
     console_input_poll();
-
-    if (ticks <= TIMER_LOG_LIMIT) {
+    if (ticks <= 3) {
         console_write("[clock] tick ");
         console_write_dec(ticks);
         console_write("\n");
     }
 }
 
+void clock_init(void)
+{
+    ticks = 0;
+    KASSERT(irq_register(arch_timer_irq(), timer_irq, 0) == 0);
+    arch_timer_start();
+    kprintf("[clock] 10 ms scheduler timer armed\n");
+}
+
 uint64_t clock_ticks(void)
 {
-    return ticks;
+    uint64_t flags = arch_intr_save();
+    uint64_t value = ticks;
+    arch_intr_restore(flags);
+    return value;
 }

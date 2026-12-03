@@ -27,27 +27,40 @@ undef_handler:
     mov     r3, #0
     b       arm_fault
 
-prefetch_handler:
-    sub     lr, lr, #4
-    mov     r1, lr
+/* Preserve the original r0-r3/r12 and corrected retry PC before calling C.
+ * On recovery return with the original SPSR and banked user SP/LR untouched.
+ * The shared abort stack must never be suspended by a context switch. */
+.macro abort_entry delta, kind, label
+    sub     lr, lr, #\delta
+    cpsid   i
+    push    {r0-r3, r12, lr}
     mrs     r2, spsr
     and     r3, r2, #0x1f
     cmp     r3, #0x10
-    ldr     r0, =msg_prefetch
-    beq     user_fault_entry
-    mov     r3, #1
+    bne     1f
+    mov     r0, #\kind
+    bl      arm_try_user_abort
+    cmp     r0, #0
+    popne   {r0-r3, r12, lr}
+    movsne  pc, lr
+    ldr     r0, =\label
+    ldr     r1, [sp, #20]
+    mrs     r2, spsr
+    add     sp, sp, #24
+    b       user_fault_entry
+1:
+    ldr     r0, =\label
+    ldr     r1, [sp, #20]
+    add     sp, sp, #24
+    mov     r3, #\kind
     b       arm_fault
+.endm
+
+prefetch_handler:
+    abort_entry 4, 1, msg_prefetch
 
 data_handler:
-    sub     lr, lr, #8
-    mov     r1, lr
-    mrs     r2, spsr
-    and     r3, r2, #0x1f
-    cmp     r3, #0x10
-    ldr     r0, =msg_data
-    beq     user_fault_entry
-    mov     r3, #2
-    b       arm_fault
+    abort_entry 8, 2, msg_data
 
 /* 来自 User 模式的异常：切到 SVC（SVC sp 是该进程的内核栈顶），
  * 由 C 代码回收地址空间并让出 CPU；不再返回故障指令。 */
@@ -115,15 +128,32 @@ fiq_handler:
     ldr     r0, =msg_fiq
     b       arm_fault
 
-/* IRQ 使用 IRQ 模式自己的栈；C ABI 要求 8 字节对齐，
- * push 6 个寄存器正好 24 字节，栈仍保持对齐。 */
+/* Save a normalized trap_frame, plus 4 bytes to keep C's 8-byte stack
+ * alignment. The IRQ stack is banked per CPU, not per process: unwind it
+ * completely before scheduling on the owning process's SVC stack. */
 irq_handler:
     sub     lr, lr, #4
-    push    {r0-r3, r12, lr}
+    sub     sp, sp, #72
+    stmia   sp, {r0-r12}
+    add     r0, sp, #52
+    stmia   r0, {sp, lr}^
+    str     lr, [sp, #60]
+    mrs     r1, spsr
+    str     r1, [sp, #64]
     mov     r0, sp
     bl      irq_dispatch
-    pop     {r0-r3, r12, lr}
+    cmp     r0, #0
+    bne     irq_switch
+    ldr     lr, [sp, #60]
+    ldmia   sp, {r0-r12}
+    add     sp, sp, #72
     movs    pc, lr
+irq_switch:
+    add     sp, sp, #72
+    cps     #0x13
+    bl      arm_irq_resume
+1:
+    b       1b
 
     .section .rodata
 msg_undef:      .asciz "undefined instruction"

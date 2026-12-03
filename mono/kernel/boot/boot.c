@@ -1,41 +1,31 @@
 #include "arch.h"
+#if defined(MONO_FPGA_DMA_MOCK) || defined(MONO_FPGA_DMA_ZYNQ)
+#include "drivers/fpga/axi_dma.h"
+#endif
 #include "clock/clock.h"
+#if defined(MONO_FPGA_MOCK) || defined(MONO_FPGA_ZYNQ)
+#include "drivers/fpga/axi_gpio.h"
+#endif
 #include "console.h"
-#include "dev/device.h"
+#include "irq/irq.h"
 #include "fs/bio.h"
-#include "fs/disk_sched.h"
+#ifdef MONO_ROOT_VIRTIO
+#include "block/virtio_blk.h"
+#endif
+#ifdef MONO_ROOT_SD
+#include "drivers/block/zynq_sdhci.h"
+#endif
 #include "fs/fs.h"
+#include "lib/kprintf.h"
 #include "memory/memory.h"
 #include "mm/vm.h"
+#include "mm/trap_vm.h"
 #include "proc/proc.h"
 #include "proc/user.h"
-#include "sync/banker.h"
-#include "tests/prodcons.h"
-#include "tests/sched_demo.h"
 
-static void pmm_selftest(void)
-{
-    uint64_t first = pmm_alloc_page();
-    uint64_t second = pmm_alloc_page();
-
-    if (first == 0 || second == 0 || first == second) {
-        console_write("[mem] selftest: FAILED to allocate two distinct pages\n");
-        return;
-    }
-
-    console_write("[mem] selftest: allocated ");
-    console_write_hex(first);
-    console_write(" and ");
-    console_write_hex(second);
-    console_write("\n");
-
-    pmm_free_page(first);
-    pmm_free_page(second);
-
-    console_write("[mem] selftest: pages returned, ");
-    console_write_dec(pmm_free_page_count());
-    console_write(" free pages\n");
-}
+#ifdef MONO_VERIFY
+#include "tests/boot_selftest.h"
+#endif
 
 void kmain(void)
 {
@@ -50,23 +40,42 @@ void kmain(void)
     console_write(arch_console_info());
     console_write("\n");
     console_write("[boot] stack set up, BSS cleared\n");
+#ifdef MONO_VERIFY
+    console_write("[verify] revision=" MONO_VERIFY_REV "\n");
+#endif
 
     /* 尽早安装异常向量，启动阶段的异常也能打印原因，而不是跳到 0 地址。 */
+    irq_init();
     arch_init();
     memory_init();
-    pmm_selftest();
     vm_init();
-    vm_selftest();
+    vm_fault_init();
+#if defined(MONO_FPGA_DMA_MOCK) || defined(MONO_FPGA_DMA_ZYNQ)
+    KASSERT(fpga_dma_init() == 0);
+#endif
+#if defined(MONO_FPGA_MOCK) || defined(MONO_FPGA_ZYNQ)
+    KASSERT(fpga_gpio_init() == 0);
+#endif
 
     bio_init();
-    bio_selftest();
+#ifdef MONO_ROOT_VIRTIO
+    struct block_device *disk = virtio_blk_init();
+#elif defined(MONO_ROOT_SD)
+    struct block_device *disk = zynq_sd_init();
+#endif
+#if defined(MONO_ROOT_VIRTIO) || defined(MONO_ROOT_SD)
+    if (!disk || bio_attach(disk) != 0 || fs_mount() != 0) {
+        panic("OSFS mount refused; disk was not formatted");
+    }
+#else
     fs_init();
-    fs_selftest();
-    dev_selftest();
-    disk_sched_selftest();
+    user_install_bin();
+#endif
 
     proc_init();
-    proc_dump();
+#ifdef MONO_VERIFY
+    boot_selftest_before_irq();
+#endif
 
     clock_init();
     arch_irq_enable();
@@ -74,16 +83,13 @@ void kmain(void)
     console_write("[boot] hello from the kernel\n");
     console_write("[boot] starting first user program\n");
 
-    user_hello_init();
-    user_fork_init();
-    user_fault_init();
     user_init_init();
-    sched_demo_start();
-    banker_selftest();
-    prodcons_selftest();
+#ifdef MONO_VERIFY
+    boot_selftest_after_irq();
+#endif
     arch_intr_disable();
     current->state = PROC_SLEEPING;
     sched();
 
-    /* sched() 对 SLEEPING 的 kmain 不再返回；idle 线程负责空闲等待。 */
+    panic("boot task unexpectedly resumed");
 }

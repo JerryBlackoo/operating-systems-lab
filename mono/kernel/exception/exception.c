@@ -1,6 +1,6 @@
 #include "exception/exception.h"
 
-#include "arch/riscv/sbi.h"
+#include "lib/kprintf.h"
 #include "console.h"
 
 static const char *exception_name(uint64_t cause)
@@ -55,10 +55,13 @@ __attribute__((noreturn)) void exception_handle(uint64_t cause, uint64_t epc,
     console_write_hex(tf->x[2]);
     console_write("\n");
 
-    console_write("[exception] halting CPU\n");
-    sbi_shutdown();
-
-    for (;;) {
-        __asm__ volatile("wfi");
+    console_write("[exception] sstatus=");
+    console_write_hex(tf->sstatus);
+    console_write("\n");
+    for (unsigned i = 1; i < 32; ++i) {
+        kprintf("x%u=", i);
+        console_write_hex(tf->x[i]);
+        console_write((i % 4 == 0 || i == 31) ? "\n" : " ");
     }
+    panic("RISC-V kernel exception");
 }

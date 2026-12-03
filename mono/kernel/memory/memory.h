@@ -32,8 +32,35 @@ uint64_t pmm_alloc_page(void);
 uint64_t pmm_alloc_pages(uint64_t count);
 /* 分配 count 个连续物理页，起始页号按 align_pages 对齐。 */
 uint64_t pmm_alloc_pages_aligned(uint64_t count, uint64_t align_pages);
+enum pmm_page_kind {
+    PMM_PAGE_FREE,
+    PMM_PAGE_RESERVED,
+    PMM_PAGE_GENERAL,
+    PMM_PAGE_HEAP,
+};
+
+struct pmm_page_info {
+    uint16_t refs;
+    uint8_t kind;
+};
+
+/* Add one owner to a live RAM frame. Overflow, free and reserved pages fail. */
+int pmm_page_get(uint64_t page_addr);
+int pmm_page_query(uint64_t page_addr, struct pmm_page_info *out);
+/* Label an exclusively owned frame; the purpose is cleared on final release. */
+int pmm_page_set_kind(uint64_t page_addr, enum pmm_page_kind kind);
+
+/* Drop one reference per page; only the last reference returns it to the bitmap. */
+/* 忽略无效释放；批量参数无效时不释放其中任何一页。调用者仍负责页所有权。 */
 void pmm_free_page(uint64_t page_addr);
 void pmm_free_pages(uint64_t page_addr, uint64_t count);
 uint64_t pmm_free_page_count(void);
+void pmm_snapshot(uint64_t *free, uint64_t *longest);
+
+#ifdef MONO_VERIFY
+/* Boot-only allocation injection, called with interrupts disabled. */
+void pmm_test_begin(int budget);
+unsigned pmm_test_end(void);
+#endif
 
 #endif

@@ -1,4 +1,6 @@
 #include "mm/trap_vm.h"
+#include "arch.h"
+#include "mm/address_space.h"
 
 #include "lib/kprintf.h"
 #include "lib/string.h"
@@ -6,59 +8,90 @@
 #include "mm/vm.h"
 #include "proc/proc.h"
 #include "proc/user.h"
+#include "trace/trace.h"
 
-#ifndef PLATFORM_ZYNQ
-
-/* 覆盖所有进程的堆页都换出的最坏情况：每进程最多
- * (USER_HEAP_LIMIT - USER_HEAP_BASE) / PAGE_SIZE 页。 */
+/* One persistent slot per (process slot, heap page). Payloads never move.
+ * Owner PID protects reuse of a PCB slot. Clearing the bitmap is sufficient;
+ * a payload can only be read after publication through swap_save(). */
 #define HEAP_PAGES ((USER_HEAP_LIMIT - USER_HEAP_BASE) / PAGE_SIZE)
-#define SWAP_SLOTS (MAX_PROCS * HEAP_PAGES)
+#define SWAP_WORDS ((HEAP_PAGES + 31) / 32)
 
-struct swap_slot {
-    int used;
-    int pid;
-    uint64_t va;
-    uint8_t data[PAGE_SIZE];
+struct swap_row {
+    int owner_pid;
+    uint32_t valid[SWAP_WORDS];
+    uint8_t data[HEAP_PAGES][PAGE_SIZE];
 };
 
-static struct swap_slot swap_area[SWAP_SLOTS];
+static struct swap_row swap_area[MAX_PROCS];
 static uint64_t evict_cursor = USER_HEAP_BASE;
+#ifdef MONO_VERIFY
+static unsigned swap_lookup_count;
+unsigned vm_swap_lookup_count(void) { return swap_lookup_count; }
+#endif
 
 int page_fault_count;
 int evict_count;
+static uint64_t zero_page;
 
-struct proc *proc_at(int index);
-
-static struct swap_slot *swap_find(int pid, uint64_t va)
+void vm_fault_init(void)
 {
-    for (uint64_t i = 0; i < SWAP_SLOTS; i++) {
-        if (swap_area[i].used != 0 && swap_area[i].pid == pid && swap_area[i].va == va) {
-            return &swap_area[i];
-        }
-    }
-    return 0;
+    zero_page = pmm_alloc_page();
+    KASSERT(zero_page != 0);
+    memset((void *)(uintptr_t)zero_page, 0, PAGE_SIZE);
 }
 
-static struct swap_slot *swap_alloc(int pid, uint64_t va)
+static int swap_page_index(uint64_t va)
 {
-    for (uint64_t i = 0; i < SWAP_SLOTS; i++) {
-        if (swap_area[i].used == 0) {
-            swap_area[i].used = 1;
-            swap_area[i].pid = pid;
-            swap_area[i].va = va;
-            return &swap_area[i];
-        }
+    if (va < USER_HEAP_BASE || va >= USER_HEAP_LIMIT || (va & (PAGE_SIZE - 1)) != 0) {
+        return -1;
     }
-    return 0;
+    return (int)((va - USER_HEAP_BASE) / PAGE_SIZE);
 }
 
-static int swap_has_free(void)
+static struct swap_row *swap_row_for(const struct proc *p)
 {
-    for (uint64_t i = 0; i < SWAP_SLOTS; i++) {
-        if (swap_area[i].used == 0) {
-            return 1;
-        }
+    return &swap_area[proc_slot_index(p)];
+}
+
+static uint8_t *swap_lookup(const struct proc *p, int index)
+{
+    if (index < 0) {
+        return 0;
     }
+#ifdef MONO_VERIFY
+    swap_lookup_count++;
+#endif
+    struct swap_row *row = swap_row_for(p);
+    uint32_t bit = 1u << ((unsigned)index % 32);
+    return row->owner_pid == p->pid && (row->valid[(unsigned)index / 32] & bit) != 0
+        ? row->data[index] : 0;
+}
+
+static void swap_drop(const struct proc *p, int index)
+{
+    struct swap_row *row = swap_row_for(p);
+    if (index >= 0 && row->owner_pid == p->pid) {
+        row->valid[(unsigned)index / 32] &= ~(1u << ((unsigned)index % 32));
+    }
+}
+
+static int swap_save(const struct proc *p, int index, const void *data)
+{
+    if (index < 0) {
+        return -1;
+    }
+    struct swap_row *row = swap_row_for(p);
+    if (row->owner_pid != p->pid) {
+        memset(row->valid, 0, sizeof(row->valid));
+        row->owner_pid = p->pid;
+    }
+    unsigned word = (unsigned)index / 32;
+    uint32_t bit = 1u << ((unsigned)index % 32);
+    if ((row->valid[word] & bit) != 0) {
+        return -1;
+    }
+    memcpy(row->data[index], data, PAGE_SIZE);
+    row->valid[word] |= bit;
     return 0;
 }
 
@@ -67,33 +100,36 @@ static int evict_proc_page(struct proc *p, uint64_t start, int skip_pid,
 {
     uint64_t heap_end;
 
-    if (p == 0 || p->is_user == 0 || p->heap_top <= USER_HEAP_BASE) {
+    if (p == 0 || p->mm == 0 || p->mm->areas[MM_HEAP].end <= USER_HEAP_BASE) {
         return 0;
     }
-    if (p->state == PROC_UNUSED || p->state == PROC_ZOMBIE) {
+    if (p->state == PROC_UNUSED || p->state == PROC_NEW || p->state == PROC_ZOMBIE) {
         return 0;
     }
-    heap_end = p->heap_top;
+    heap_end = p->mm->areas[MM_HEAP].end;
     if (heap_end > USER_STACK_TOP - PAGE_SIZE) {
         heap_end = USER_STACK_TOP - PAGE_SIZE;
     }
     for (uint64_t va = start; va < heap_end; va += PAGE_SIZE) {
         uint64_t pa = vm_translate(p->pagetable, va);
-        struct swap_slot *slot;
 
         if (pa == 0 || (p->pid == skip_pid && va == skip_va)) {
             continue;
         }
-        slot = swap_alloc(p->pid, va);
-        if (slot == 0) {
+        int young = vm_set_young(p->pagetable, va, 0);
+        if (young != 0) {
+            continue; /* Clock gives recently accessed pages a second chance. */
+        }
+        uint64_t started = trace_now();
+        if (pa != zero_page && swap_save(p, swap_page_index(va), (void *)(uintptr_t)pa) != 0) {
             return 0;
         }
-        memcpy(slot->data, (void *)(uintptr_t)pa, PAGE_SIZE);
         vm_unmap(p->pagetable, va);
         pmm_free_page(pa);
         if (p->heap_pages > 0) {
             p->heap_pages--;
         }
+        trace_end(TRACE_SWAPOUT, started, pa != zero_page ? PAGE_SIZE : 0);
         evict_count++;
         p->vm_evict_count++;
         evict_cursor = va + PAGE_SIZE;
@@ -102,23 +138,24 @@ static int evict_proc_page(struct proc *p, uint64_t start, int skip_pid,
     return 0;
 }
 
-static int evict_scan(uint64_t start)
+static int evict_scan(uint64_t start, int skip_pid, uint64_t skip_va)
 {
     for (int i = 0; i < MAX_PROCS; i++) {
-        if (evict_proc_page(proc_at(i), start, -1, 0) != 0) {
+        if (evict_proc_page(proc_at(i), start, skip_pid, skip_va) != 0) {
             return 1;
         }
     }
     return 0;
 }
 
-static int evict_one(void)
+static int evict_one(uint64_t skip_va)
 {
-    if (evict_scan(evict_cursor) != 0) {
+    if (evict_scan(evict_cursor, current->pid, skip_va) != 0) {
         return 1;
     }
     evict_cursor = USER_HEAP_BASE;
-    return evict_scan(USER_HEAP_BASE);
+    return evict_scan(USER_HEAP_BASE, current->pid, skip_va) ||
+           evict_scan(USER_HEAP_BASE, current->pid, skip_va);
 }
 
 /* 常驻页上限必须由当前进程自己让出页面：全局驱逐可能换出别的进程，
@@ -132,120 +169,117 @@ static int evict_current_page(uint64_t skip_va)
         return 1;
     }
     evict_cursor = USER_HEAP_BASE;
-    return evict_proc_page(current, USER_HEAP_BASE, current->pid, skip_va);
+    return evict_proc_page(current, USER_HEAP_BASE, current->pid, skip_va) ||
+           evict_proc_page(current, USER_HEAP_BASE, current->pid, skip_va);
 }
 
-int vm_handle_fault(uint64_t va, int write, int exec)
+static uint64_t fault_frame(uint64_t skip_va)
 {
-    uint64_t page;
-    struct swap_slot *slot;
+    uint64_t page = pmm_alloc_page();
+    /* Evicting one shared mapping may not release the frame; bound retries. */
+    for (unsigned i = 0; !page && i < MAX_PROCS * USER_PAGE_LIMIT; ++i) {
+        if (!evict_current_page(skip_va) && !evict_one(skip_va)) {
+            break;
+        }
+        page = pmm_alloc_page();
+    }
+    return page;
+}
 
-    (void)write;
-    if (current == 0 || current->is_user == 0) {
+static int cow_write(uint64_t va, uint64_t old, unsigned perm)
+{
+    struct pmm_page_info info;
+    if (pmm_page_query(old, &info) != 0 || info.kind != PMM_PAGE_GENERAL ||
+        info.refs == 0) {
+        return 0;
+    }
+    if (old != zero_page && info.refs == 1) {
+        return vm_replace_page(current->pagetable, va, old, old, perm | VM_WRITE) == 0;
+    }
+    uint64_t page = fault_frame(va);
+    if (!page) {
+        return 0;
+    }
+    memcpy((void *)(uintptr_t)page, (const void *)(uintptr_t)old, PAGE_SIZE);
+    if (perm & VM_EXEC) arch_sync_executable(page, PAGE_SIZE);
+    if (vm_replace_page(current->pagetable, va, old, page, perm | VM_WRITE) != 0) {
+        pmm_free_page(page);
+        return 0;
+    }
+    pmm_free_page(old);
+    return 1;
+}
+
+static int handle_fault(uint64_t va, int write, int exec)
+{
+    if (current == 0 || current->mm == 0) {
         return 0;
     }
 
     page_fault_count++;
     current->vm_fault_count++;
+    const struct vm_area *area = mm_find_area(current->mm, va);
+    unsigned access = exec ? VM_EXEC : write ? VM_WRITE : VM_READ;
+    if (!area || !(area->perm & access)) {
+        return 0;
+    }
     va &= ~(PAGE_SIZE - 1);
-
-    /* 已映射页仍然缺页说明权限不匹配（例如从只读写的堆页取指）。
-     * 此时若继续映射会覆盖并泄漏原物理页，而且重试后无限重复。 */
-    if (exec != 0 || vm_translate(current->pagetable, va) != 0) {
+    int index = swap_page_index(va);
+    int is_heap = area == &current->mm->areas[MM_HEAP] && index >= 0;
+    uint64_t pa;
+    unsigned perm;
+    if (vm_lookup(current->pagetable, va, &pa, &perm)) {
+        if ((perm & (VM_USER | access)) == (VM_USER | access)) {
+            return vm_set_young(current->pagetable, va, 1) == 0;
+        }
+        return write && (perm & (VM_USER | VM_READ | VM_WRITE)) == (VM_USER | VM_READ) &&
+               cow_write(va, pa, perm);
+    }
+    if (exec || (!is_heap && area != &current->mm->areas[MM_STACK])) {
         return 0;
     }
 
-    slot = swap_find(current->pid, va);
-    if (slot != 0) {
-        /* 换入同样受常驻页上限约束：否则反复换入会把整个堆重新钉在内存里，
-         * 使 USER_PAGE_LIMIT 只对 demand-zero 分配生效。
-         *
-         * 但预驱逐必须先确认还有空闲 swap slot：全部 slot 都在用时，目标页
-         * 自己的 slot 即将释放，先换入即可腾出一个 slot；否则
-         * evict_current_page() 会因 swap_alloc 失败而把一次合法换入误判成
-         * 非法访问杀掉进程。 */
-        if (current->heap_pages >= USER_PAGE_LIMIT && swap_has_free() != 0) {
-            if (evict_current_page(0) == 0) {
-                return 0;
-            }
-        }
-        page = pmm_alloc_page();
-        if (page == 0) {
-            if (evict_current_page(0) != 0) {
-                page = pmm_alloc_page();
-            }
-            if (page == 0 && evict_one() != 0) {
-                page = pmm_alloc_page();
-            }
-        }
-        if (page == 0) {
-            return 0;
-        }
-        memcpy((void *)(uintptr_t)page, slot->data, PAGE_SIZE);
-        if (vm_map(current->pagetable, va, page,
-                   VM_READ | VM_WRITE | VM_USER) != 0) {
-            pmm_free_page(page);
-            return 0;
-        }
-        /* 映射成功后才释放槽位：映射失败时保留换出副本，重试仍能恢复数据。 */
-        slot->used = 0;
-        current->heap_pages++;
-        /* 无空闲 slot 时上面跳过了预驱逐，这里可能多出 1 个常驻页；
-         * 现在目标 slot 已释放，从当前进程里驱逐另一页（不要立刻换出刚
-         * 换入的 va），把上限补回来。 */
-        if (current->heap_pages > USER_PAGE_LIMIT) {
-            (void)evict_current_page(va);
-        }
-        return 1;
+    /* At the resident limit evict a different heap page. Its slot is distinct
+     * from this fault's backing slot, so no global space check is needed. */
+    uint8_t *backing = is_heap ? swap_lookup(current, index) : 0;
+    if (is_heap && current->heap_pages >= USER_PAGE_LIMIT && evict_current_page(0) == 0) {
+        return 0;
     }
-
-    if (va >= USER_HEAP_BASE && va < USER_STACK_TOP - PAGE_SIZE &&
-        va < current->heap_top) {
-        if (current->heap_pages >= USER_PAGE_LIMIT) {
-            if (evict_current_page(0) == 0) {
-                return 0;
-            }
-        }
-        page = pmm_alloc_page();
-        if (page == 0) {
-            if (evict_current_page(0) != 0) {
-                page = pmm_alloc_page();
-            }
-            if (page == 0 && evict_one() != 0) {
-                page = pmm_alloc_page();
-            }
-        }
-        if (page == 0) {
+    int shared_zero = !backing && !write;
+    uint64_t page = shared_zero ? zero_page : fault_frame(0);
+    if (page == 0) {
+        return 0;
+    }
+    if (shared_zero) {
+        if (pmm_page_get(page) != 0) {
             return 0;
         }
+    } else if (backing != 0) {
+        uint64_t started = trace_now();
+        memcpy((void *)(uintptr_t)page, backing, PAGE_SIZE);
+        trace_end(TRACE_SWAPIN, started, PAGE_SIZE);
+    } else {
         memset((void *)(uintptr_t)page, 0, PAGE_SIZE);
-        if (vm_map(current->pagetable, va, page,
-                   VM_READ | VM_WRITE | VM_USER) != 0) {
-            pmm_free_page(page);
-            return 0;
-        }
+    }
+    if (vm_map(current->pagetable, va, page,
+               (int)(area->perm & ~(shared_zero ? VM_WRITE : 0))) != 0) {
+        pmm_free_page(page);
+        return 0;
+    }
+    if (is_heap) {
+        /* Drop the previous image only after the mapping was installed. */
+        swap_drop(current, index);
         current->heap_pages++;
-        if (current->heap_pages > USER_PAGE_LIMIT) {
-            (void)evict_current_page(va);
-        }
-        return 1;
     }
+    return 1;
+}
 
-    if (va == USER_STACK_TOP - PAGE_SIZE) {
-        page = pmm_alloc_page();
-        if (page == 0) {
-            return 0;
-        }
-        memset((void *)(uintptr_t)page, 0, PAGE_SIZE);
-        if (vm_map(current->pagetable, va, page,
-                   VM_READ | VM_WRITE | VM_USER) != 0) {
-            pmm_free_page(page);
-            return 0;
-        }
-        return 1;
-    }
-
-    return 0;
+int vm_handle_fault(uint64_t va, int write, int exec)
+{
+    uint64_t started = trace_now();
+    int ok = handle_fault(va, write, exec);
+    trace_end(TRACE_FAULT, started, (uint64_t)ok);
+    return ok;
 }
 
 void vm_stats_print(void)
@@ -257,26 +291,30 @@ void vm_stats_print(void)
     }
 }
 
-void vm_release_pid(int pid)
+void vm_swap_release(const struct proc *p)
 {
-    for (uint64_t i = 0; i < SWAP_SLOTS; i++) {
-        if (swap_area[i].used != 0 && swap_area[i].pid == pid) {
-            swap_area[i].used = 0;
-        }
+    struct swap_row *row = swap_row_for(p);
+    if (row->owner_pid == p->pid) {
+        memset(row->valid, 0, sizeof(row->valid));
     }
 }
 
-void vm_release_range(uint64_t pagetable, uint64_t start, uint64_t end)
+void vm_release_range(struct proc *p, uint64_t start, uint64_t end)
 {
-    struct proc *p = current;
+    uint64_t pagetable = p->pagetable;
 
-    /* 只回收完全位于 [start, end) 内的页：start 向上取整，
-     * 避免释放仍有一部分在新堆顶之上的那一页。 */
+    if (start < USER_HEAP_BASE) {
+        start = USER_HEAP_BASE;
+    }
+    if (end > USER_HEAP_LIMIT) {
+        end = USER_HEAP_LIMIT;
+    }
+    if (start >= end) {
+        return;
+    }
     start = (start + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
     for (uint64_t va = start; va < end; va += PAGE_SIZE) {
         uint64_t pa = vm_translate(pagetable, va);
-        struct swap_slot *slot = p != 0 ? swap_find(p->pid, va) : 0;
-
         if (pa != 0) {
             vm_unmap(pagetable, va);
             pmm_free_page(pa);
@@ -284,64 +322,18 @@ void vm_release_range(uint64_t pagetable, uint64_t start, uint64_t end)
                 p->heap_pages--;
             }
         }
-        if (slot != 0) {
-            slot->used = 0;
+        if (p != 0) {
+            swap_drop(p, swap_page_index(va));
         }
     }
 }
 
-int vm_swap_clone(int src_pid, uint64_t va, int dst_pid)
+int vm_swap_clone(const struct proc *src, uint64_t va, const struct proc *dst)
 {
-    uint64_t page_va = va & ~(PAGE_SIZE - 1);
-    struct swap_slot *src = swap_find(src_pid, page_va);
-    struct swap_slot *dst;
-
-    if (src == 0) {
+    int index = swap_page_index(va);
+    uint8_t *data = swap_lookup(src, index);
+    if (data == 0) {
         return 0;
     }
-    dst = swap_alloc(dst_pid, page_va);
-    if (dst == 0) {
-        return -1;
-    }
-    memcpy(dst->data, src->data, PAGE_SIZE);
-    return 1;
+    return swap_save(dst, index, data) == 0 ? 1 : -1;
 }
-
-#else
-
-int page_fault_count;
-int evict_count;
-
-int vm_handle_fault(uint64_t va, int write, int exec)
-{
-    (void)va;
-    (void)write;
-    (void)exec;
-    return 0;
-}
-
-void vm_stats_print(void)
-{
-}
-
-void vm_release_pid(int pid)
-{
-    (void)pid;
-}
-
-void vm_release_range(uint64_t pagetable, uint64_t start, uint64_t end)
-{
-    (void)pagetable;
-    (void)start;
-    (void)end;
-}
-
-int vm_swap_clone(int src_pid, uint64_t va, int dst_pid)
-{
-    (void)src_pid;
-    (void)va;
-    (void)dst_pid;
-    return 0;
-}
-
-#endif

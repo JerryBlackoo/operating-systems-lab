@@ -19,6 +19,23 @@ void arch_init(void)
     trap_init();
 }
 
+int arch_irq_route(unsigned line)
+{
+    return line == arch_timer_irq() ? 0 : -1;
+}
+
+void arch_mmio_barrier(void)
+{
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+}
+
+void arch_sync_executable(uint64_t pa, uint64_t len)
+{
+    (void)pa;
+    (void)len;
+    __asm__ volatile("fence.i" ::: "memory");
+}
+
 void arch_irq_enable(void)
 {
     trap_enable();

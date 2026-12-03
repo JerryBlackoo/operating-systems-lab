@@ -49,6 +49,21 @@ static inline long os_fork(void)
     return os_syscall3(OS_SYS_FORK, 0, 0, 0);
 }
 
+static inline long os_sleep(unsigned ticks)
+{
+    return os_syscall3(OS_SYS_SLEEP, ticks, 0, 0);
+}
+
+static inline long os_waitpid(long pid, int32_t *status, unsigned options)
+{
+    return os_syscall3(OS_SYS_WAITPID, pid, (long)status, (long)options);
+}
+
+static inline long os_wait(int32_t *status)
+{
+    return os_waitpid(-1, status, 0);
+}
+
 static inline long os_sbrk(long increment)
 {
     return os_syscall3(OS_SYS_SBRK, increment, 0, 0);
@@ -57,6 +72,11 @@ static inline long os_sbrk(long increment)
 static inline long os_exec(const char *path)
 {
     return os_syscall3(OS_SYS_EXEC, (long)path, 0, 0);
+}
+
+static inline long os_execv(const char *path, const char *const *argv)
+{
+    return os_syscall3(OS_SYS_EXEC, (long)path, (long)argv, 0);
 }
 
 static inline long os_open(const char *path, int flags)
@@ -73,6 +93,32 @@ static inline long os_mkdir(const char *path)
 {
     return os_syscall3(OS_SYS_MKDIR, (long)path, 0, 0);
 }
+
+static inline long os_stat(const char *path, struct os_stat *st)
+{ return os_syscall3(OS_SYS_STAT, (long)path, (long)st, 0); }
+static inline long os_chdir(const char *path)
+{ return os_syscall3(OS_SYS_CHDIR, (long)path, 0, 0); }
+static inline long os_unlink(const char *path)
+{ return os_syscall3(OS_SYS_UNLINK, (long)path, 0, 0); }
+static inline long os_rmdir(const char *path)
+{ return os_syscall3(OS_SYS_RMDIR, (long)path, 0, 0); }
+static inline long os_rename(const char *from, const char *to)
+{ return os_syscall3(OS_SYS_RENAME, (long)from, (long)to, 0); }
+static inline long os_dup(int fd)
+{ return os_syscall3(OS_SYS_DUP, fd, 0, 0); }
+static inline long os_dup2(int old, int newfd)
+{ return os_syscall3(OS_SYS_DUP2, old, newfd, 0); }
+static inline long os_pipe(int32_t files[2])
+{ return os_syscall3(OS_SYS_PIPE, (long)files, 0, 0); }
+static inline long os_lseek(int fd, long off, unsigned how)
+{ return os_syscall3(OS_SYS_LSEEK, fd, off, how); }
+static inline long os_getdents(int fd, struct os_dirent *out, unsigned long len)
+{ return os_syscall3(OS_SYS_GETDENTS, fd, (long)out, (long)len); }
+static inline long os_chmod(const char *path, unsigned mode)
+{ return os_syscall3(OS_SYS_CHMOD, (long)path, mode, 0); }
+
+static inline long os_sync(void)
+{ return os_syscall3(OS_SYS_SYNC, 0, 0, 0); }
 
 static inline void os_ps(void)
 {

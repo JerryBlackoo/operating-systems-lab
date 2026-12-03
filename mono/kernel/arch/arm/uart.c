@@ -22,12 +22,12 @@
 
 static inline void uart_write(uint32_t offset, uint32_t value)
 {
-    *(volatile uint32_t *)(UART0_BASE + offset) = value;
+    mmio_write32(UART0_BASE + offset, value);
 }
 
 static inline uint32_t uart_read(uint32_t offset)
 {
-    return *(volatile uint32_t *)(UART0_BASE + offset);
+    return mmio_read32(UART0_BASE + offset);
 }
 
 void console_init(void)

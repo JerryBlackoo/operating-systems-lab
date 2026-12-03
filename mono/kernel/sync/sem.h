@@ -3,10 +3,12 @@
 
 #include "proc/proc.h"
 
+struct sem_waiter;
+
 struct sem {
     int count;
-    int nwait;
-    struct proc *waiters[MAX_PROCS];
+    struct sem_waiter *head;
+    struct sem_waiter *tail;
 };
 
 void sem_init(struct sem *s, int count);

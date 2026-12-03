@@ -3,42 +3,70 @@
 #include "arch.h"
 #include "lib/kprintf.h"
 
+#include <limits.h>
+
+/* The waiter lives on its blocked kernel stack; post unlinks it before wakeup. */
+struct sem_waiter {
+    struct proc *proc;
+    struct sem_waiter *next;
+    volatile int granted;
+};
+
 void sem_init(struct sem *s, int count)
 {
+    if (count < 0) {
+        panic("[sync] negative semaphore count");
+    }
     s->count = count;
-    s->nwait = 0;
+    s->head = 0;
+    s->tail = 0;
 }
 
 void sem_wait(struct sem *s)
 {
     uint64_t flags = arch_intr_save();
 
-    while (s->count == 0) {
-        if (s->nwait >= MAX_PROCS) {
-            panic("[sync] sem wait queue overflow");
+    if (s->count > 0) {
+        s->count--;
+    } else {
+        struct sem_waiter waiter;
+        waiter.proc = current;
+        waiter.next = 0;
+        waiter.granted = 0;
+        if (s->tail != 0) {
+            s->tail->next = &waiter;
+        } else {
+            s->head = &waiter;
         }
-        s->waiters[s->nwait++] = current;
-        current->state = PROC_SLEEPING;
-        sched();
+        s->tail = &waiter;
+        do {
+            current->state = PROC_SLEEPING;
+            sched();
+        } while (!waiter.granted);
     }
-    s->count--;
     arch_intr_restore(flags);
 }
 
 void sem_post(struct sem *s)
 {
     uint64_t flags = arch_intr_save();
+    struct sem_waiter *w = s->head;
 
-    s->count++;
-    if (s->nwait > 0) {
-        struct proc *p = s->waiters[0];
-        for (int i = 1; i < s->nwait; i++) {
-            s->waiters[i - 1] = s->waiters[i];
+    if (w != 0) {
+        s->head = w->next;
+        if (s->head == 0) {
+            s->tail = 0;
         }
-        s->nwait--;
-        if (p->state == PROC_SLEEPING) {
-            p->state = PROC_READY;
+        /* Hand off directly: a newly arriving thread cannot steal this permit. */
+        w->granted = 1;
+        if (w->proc->state == PROC_SLEEPING) {
+            sched_make_ready(w->proc);
         }
+    } else {
+        if (s->count == INT_MAX) {
+            panic("[sync] semaphore count overflow");
+        }
+        s->count++;
     }
     arch_intr_restore(flags);
 }
