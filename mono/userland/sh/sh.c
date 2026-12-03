@@ -292,7 +292,7 @@ static void check_vfs(void)
 #endif
 
 #ifdef MONO_VERIFY
-#ifndef MONO_ROOT_VIRTIO
+#if !defined(MONO_ROOT_VIRTIO) && !defined(MONO_ROOT_SD)
 static void check_elf_exec(void)
 {
     const char *const args[] = {"/bin/hello", "argv-test", 0};
@@ -457,7 +457,7 @@ int main(void)
     os_puts("[verify] user read /dev/fpga0 mock state and IRQ count\n");
 #endif
     check_vfs();
-#ifndef MONO_ROOT_VIRTIO
+#if !defined(MONO_ROOT_VIRTIO) && !defined(MONO_ROOT_SD)
     check_elf_exec();
 #endif
 #endif

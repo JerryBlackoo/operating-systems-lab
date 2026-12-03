@@ -126,3 +126,5 @@ ARM 实现可选 AXI GPIO 驱动、可配置 PL MMIO 和 GIC SPI 路由，以及
 Verify 默认采集固定 128 条内核 trace；普通镜像关闭，`TRACE=1` 可单独开启。采集只写内存，旧记录覆盖并计数；打开 Shell 输入 `trace dump` 导出聚合和末尾事件。记录 syscall（含阻塞时间）、调度选择和 VM 切换（不等于纯寄存器切换成本）、IRQ 处理（不等于外部信号到入口的延迟）、PMM 分配、映射和 TLB 刷新、fork 驻留共享页、缺页、换入换出、实际块 I/O 与缓存统计。另记录最大连续空闲页、当前页表占用和最大就绪等待。ARM 用 Global Timer，计数频率按时钟配置标作标称；QEMU 读数不能作为真实板卡频率、延迟或吞吐承诺。
 
 Verify 会跑 32 次真实 fork/wait 并让退出路径回收打开文件，检查 UI 无关的空闲页数不变。独立块基准记录各 64 KiB 顺序/置换顺序读取的原始 tick，RISC-V 跑临时 VirtIO 盘、ARM 跑 RAM 盘，结果不能跨设备直接比较。G15 的三轮 Release 启动到 Shell 测量继续保留；串口日志随矩阵保留。
+
+G29 软件补充：Zynq SD0 增加 SDHCI PIO 卡初始化、容量、单扇区传输和写完成检查。提供 `ROOTDEV=sd` 持久根，用与 VirtIO 相同的临时镜像重启验收；物理 SD 接线、卡兼容、PL 和 DMA 仍需单独验证。

@@ -62,9 +62,8 @@ jobs:
           for policy in fcfs sjf srtf priority mlfq edf; do
             make -C mono -j2 ARCH=${{ matrix.arch }} MODE=verify STRICT=1 SCHED="$policy" verify
           done
-      - name: Reboot using a persistent VirtIO filesystem
-        if: matrix.arch == 'riscv'
-        run: make -C mono -j2 STRICT=1 verify-persist
+      - name: Reboot using native persistent block I/O
+        run: make -C mono -j2 ARCH=${{ matrix.arch }} STRICT=1 verify-persist
       - name: Run the opt-in ARM data-cache build
         if: matrix.arch == 'arm'
         run: make -C mono -j2 ARCH=arm ARM_DCACHE=1 MODE=verify STRICT=1 verify

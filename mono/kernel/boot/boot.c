@@ -9,6 +9,9 @@
 #ifdef MONO_ROOT_VIRTIO
 #include "block/virtio_blk.h"
 #endif
+#ifdef MONO_ROOT_SD
+#include "drivers/block/zynq_sdhci.h"
+#endif
 #include "fs/fs.h"
 #include "lib/kprintf.h"
 #include "memory/memory.h"
@@ -51,6 +54,10 @@ void kmain(void)
     bio_init();
 #ifdef MONO_ROOT_VIRTIO
     struct block_device *disk = virtio_blk_init();
+#elif defined(MONO_ROOT_SD)
+    struct block_device *disk = zynq_sd_init();
+#endif
+#if defined(MONO_ROOT_VIRTIO) || defined(MONO_ROOT_SD)
     if (!disk || bio_attach(disk) != 0 || fs_mount() != 0) {
         panic("OSFS mount refused; disk was not formatted");
     }

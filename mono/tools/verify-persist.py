@@ -12,8 +12,11 @@ import tempfile
 import time
 
 
-def boot(command, disk, sequence):
-    args = command + ["-global", "virtio-mmio.force-legacy=false",
+def boot(command, disk, sequence, sd):
+    if sd:
+        args = command + ["-drive", f"if=sd,index=0,file={disk},format=raw,cache=writethrough"]
+    else:
+        args = command + ["-global", "virtio-mmio.force-legacy=false",
                       "-drive", f"if=none,id=root,file={disk},format=raw,cache=writeback",
                       "-device", "virtio-blk-device,drive=root"]
     transcript = b""
@@ -53,8 +56,10 @@ def boot(command, disk, sequence):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sd", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
-    command = parser.parse_args().command
+    options = parser.parse_args()
+    command = options.command
     if command[:1] == ["--"]:
         command = command[1:]
     with tempfile.TemporaryDirectory(prefix="mono-persist-") as temp:
@@ -72,16 +77,16 @@ def main():
         boot(command, good, [(b"reclaimed unreachable inodes=1", None),
                              (b"sh> ", b"write /persistent reboot-proof\n"),
                              (b"write: ok", b"sync\n"),
-                             (b"sync: ok", None)])
+                             (b"sync: ok", None)], options.sd)
         boot(command, good, [(b"reclaimed unreachable inodes=0", None),
                              (b"sh> ", b"cat /persistent\n"),
-                             (b"reboot-proof", None)])
+                             (b"reboot-proof", None)], options.sd)
         bad = Path(temp) / "invalid.img"
         data = bytearray(good.read_bytes())
         data[0:4] = b"BAD!"
         bad.write_bytes(data)
         before = hashlib.sha256(data).digest()
-        boot(command, bad, [(b"OSFS mount refused; disk was not formatted", None)])
+        boot(command, bad, [(b"OSFS mount refused; disk was not formatted", None)], options.sd)
         if hashlib.sha256(bad.read_bytes()).digest() != before:
             raise RuntimeError("bad-superblock fixture was modified")
     print("PASS: persistent data after reboot, unreachable inode recovery, invalid image unchanged")

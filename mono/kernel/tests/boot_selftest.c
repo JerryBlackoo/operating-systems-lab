@@ -49,7 +49,7 @@ void boot_selftest_before_irq(void)
     pmm_selftest();
     heap_selftest();
     vm_selftest();
-#ifndef MONO_ROOT_VIRTIO
+#if !defined(MONO_ROOT_VIRTIO) && !defined(MONO_ROOT_SD)
     bio_selftest();
 #ifndef PLATFORM_ZYNQ
     virtio_blk_selftest();

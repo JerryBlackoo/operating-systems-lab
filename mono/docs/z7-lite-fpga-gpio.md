@@ -12,3 +12,7 @@ make -C mono ARCH=arm MODE=verify FPGA_DEMO=zynq-gpio \
 参见 [Z7-Lite 基线验收](z7-lite-acceptance.md) 建立 U-Boot 与串口证据。先在 D-cache 关闭的默认配置验收，再另行验收缓存打开版本。物理验收至少包括：镜像 SHA256 与串口修订号；两轮冷启动；输入变化时设备返回 GPIO 值且 IRQ 计数增加；重复切换不产生中断风暴；不访问未配置输出。`/dev/fpga0` 读取两个 little-endian u32（GPIO 值、IRQ 计数），写入一个 u32（不得超出输出 mask）。仅支持寄存器 I/O；不把普通用户指针交给 DMA。SD/MMC 原生驱动和 PL DMA 需单独接入真实硬件及匹配的 PL 设计，当前没有通过实板验证。
 
 软件自测：`make -C mono ARCH=arm FPGA_DEMO=mock verify` 模拟寄存器、输出 mask 与中断确认，再由真实用户 syscall 读设备。它不模拟 AXI 时序、GIC 的 PL 线路或物理引脚。
+
+## 原生 SD 块设备
+
+可选的 ARM `ROOTDEV=sd` 经 Zynq SD0 的 SDHCI 走 1-bit PIO；仅挂载已格式化的 OSFS v2。默认 `SD_ROOT_LBA=0u` 仅适合独立的 raw OSFS 测试镜像，**不要**用它替换装有 U-Boot/FAT 的物理整卡。实际板载部署应先核对 SD0 接线和专用 OSFS 区域，明确填写以 512 B 为单位的起始 LBA；内核不读取分区表，也不主动格式化。尚未验证同一实卡的启动与文件持久化；QEMU 用临时镜像测试。驱动为 SD 协议，不是 eMMC 驱动。

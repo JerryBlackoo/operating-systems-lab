@@ -33,11 +33,18 @@ ifeq ($(SCHED_$(SCHED)),)
 $(error unsupported SCHED=$(SCHED))
 endif
 ROOTDEV ?= ram
+SD_ROOT_LBA ?= 0u
 ifeq ($(ROOTDEV),virtio)
 ifneq ($(ARCH),riscv)
 $(error ROOTDEV=virtio currently requires ARCH=riscv)
 endif
 ROOT_FLAGS := -DMONO_ROOT_VIRTIO=1
+else ifeq ($(ROOTDEV),sd)
+ifneq ($(ARCH),arm)
+$(error ROOTDEV=sd requires ARCH=arm)
+endif
+ROOT_FLAGS := -DMONO_ROOT_SD=1 -DMONO_SD_ROOT_LBA=$(SD_ROOT_LBA)
+ROOT_SUFFIX := -lba$(SD_ROOT_LBA)
 else ifneq ($(ROOTDEV),ram)
 $(error unsupported ROOTDEV=$(ROOTDEV))
 endif
@@ -73,7 +80,7 @@ TRACE_SUFFIX := $(if $(filter-out verify,$(MODE)),-trace)
 else ifneq ($(TRACE),0)
 $(error TRACE must be 0 or 1)
 endif
-BUILD_DIR := build/$(ARCH)$(if $(filter-out release,$(MODE)),-$(MODE))$(if $(filter-out rr,$(SCHED)),-$(SCHED))$(if $(filter-out ram,$(ROOTDEV)),-$(ROOTDEV))$(CACHE_SUFFIX)$(TRACE_SUFFIX)$(if $(filter-out off,$(FPGA_DEMO)),-fpga-$(FPGA_DEMO))$(if $(filter zynq-gpio,$(FPGA_DEMO)),-$(FPGA_GPIO_BASE)-$(FPGA_GPIO_IRQ)-$(FPGA_GPIO_MASK))
+BUILD_DIR := build/$(ARCH)$(if $(filter-out release,$(MODE)),-$(MODE))$(if $(filter-out rr,$(SCHED)),-$(SCHED))$(if $(filter-out ram,$(ROOTDEV)),-$(ROOTDEV))$(ROOT_SUFFIX)$(CACHE_SUFFIX)$(TRACE_SUFFIX)$(if $(filter-out off,$(FPGA_DEMO)),-fpga-$(FPGA_DEMO))$(if $(filter zynq-gpio,$(FPGA_DEMO)),-$(FPGA_GPIO_BASE)-$(FPGA_GPIO_IRQ)-$(FPGA_GPIO_MASK))
 KERNEL := $(BUILD_DIR)/kernel.elf
 VERIFY_LOG ?= $(BUILD_DIR)/verify-boot.log
 ifeq ($(MODE),verify)
@@ -150,6 +157,7 @@ ARCH_SRCS := kernel/arch/arm/vm.c \
           kernel/arch/arm/uart.c \
           kernel/drivers/timer/zynq_timer.c \
           kernel/drivers/irq/gic.c \
+          kernel/drivers/block/zynq_sdhci.c \
           kernel/arch/arm/irq.c \
           kernel/arch/arm/libgcc.c
 ASM_SRCS := kernel/arch/arm/boot.S kernel/arch/arm/vectors.S kernel/arch/arm/switch.S \
@@ -250,12 +258,12 @@ verify:
 	$(MAKE) MODE=verify ARCH=$(ARCH) verify
 endif
 
-ifeq ($(ROOTDEV),virtio)
+ifneq ($(filter $(ROOTDEV),virtio sd),)
 verify-persist: $(KERNEL)
-	$(PYTHON) tools/verify-persist.py -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
+	$(PYTHON) tools/verify-persist.py $(if $(filter sd,$(ROOTDEV)),--sd) -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
 else
 verify-persist:
-	$(MAKE) ARCH=riscv MODE=release ROOTDEV=virtio verify-persist
+	$(MAKE) ARCH=$(ARCH) MODE=release ROOTDEV=$(if $(filter arm,$(ARCH)),sd,virtio) verify-persist
 endif
 .PHONY: verify-persist
 
