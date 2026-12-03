@@ -52,7 +52,7 @@ def verify(args):
     cursor = 0
     stage = 0
     failure = "timed out"
-    errors = re.compile(rb"FAILED|\[panic\]|PANIC|\[sync\] order error|\[vm\] selftest: .+|mkdir: failed|cat: cannot open|fork_test: failed")
+    errors = re.compile(rb"FAILED|\[panic\][^\n]*\n|PANIC|\[sync\] order error|\[vm\] selftest: .+|mkdir: failed|cat: cannot open|fork_test: failed")
     try:
         with selectors.DefaultSelector() as sel:
             sel.register(proc.stdout, selectors.EVENT_READ)
@@ -69,7 +69,7 @@ def verify(args):
                     break
                 bad = errors.search(transcript)
                 if bad:
-                    failure = f"kernel failure: {bad.group().decode(errors='replace')}"
+                    failure = f"kernel failure: {bad.group().decode(errors='replace').strip()}"
                     break
                 if args.release and b"[verify]" in transcript:
                     failure = "verify-only log in release image"
@@ -94,6 +94,7 @@ def verify(args):
                     print(f"PASS: {args.arch} {suite}")
                     return 0
         print(f"FAIL: {args.arch}: {failure}; shell steps={stage}/{len(stages)}", file=sys.stderr)
+        print(transcript[-3000:].decode(errors="replace"), file=sys.stderr)
         for marker in required:
             if marker not in transcript:
                 print(f"missing: {marker.decode()}", file=sys.stderr)

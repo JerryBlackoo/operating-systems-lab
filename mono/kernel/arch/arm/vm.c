@@ -31,9 +31,9 @@ static uint32_t section_desc(uint32_t pa, int device, int user, int exec, int wr
      * ARMv7 没有“用户只写”编码，缺少 VM_READ 时仍按可读映射。 */
     ap = user ? (write ? 3u : 7u) : 1u;
     desc |= (0u << 5);          /* domain 0 */
-    desc |= (ap << 10);
-    if (!user && !write) {
-        desc |= (1u << 15);     /* AP[2]=1：特权只读 */
+    desc |= (ap & 3u) << 10;
+    if (!write) {
+        desc |= 1u << 15;      /* AP[2]=1: read-only. */
     }
     if (device) {
         desc |= (1u << 4);      /* XN */
@@ -54,7 +54,7 @@ static uint32_t page_desc(uint32_t pa, int user, int exec, int write)
     /* 页描述符的 AP[1:0] 在 bit[5:4]（与 section 的 bit[11:10] 不同），
      * 特权只读的 AP[2] 在 bit[9]。 */
     desc |= (ap & 3u) << 4;
-    if (!user && !write) {
+    if (!write) {
         desc |= (1u << 9);
     }
     desc |= (1u << 2) | (1u << 3); /* C=1, B=1 */
