@@ -12,7 +12,9 @@ uint64_t trace_now(void);
 void trace_end(enum trace_kind kind, uint64_t start, uint64_t value);
 void trace_sample(enum trace_kind kind, uint64_t sample);
 void trace_report(int dump);
+#ifdef MONO_VERIFY
 void trace_block_bench(void);
+#endif
 #else
 static inline uint64_t trace_now(void) { return 0; }
 static inline void trace_end(enum trace_kind kind, uint64_t start, uint64_t value)

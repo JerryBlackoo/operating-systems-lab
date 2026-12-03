@@ -29,6 +29,9 @@ struct block_device {
 
 void block_init(void);
 struct block_device *ramdisk_init(void);
+#ifdef MONO_VERIFY
+struct block_device *ramdisk_bench_device(void);
+#endif
 int block_register(struct block_device *dev);
 struct block_device *block_find(const char *name);
 uint64_t block_capacity(const struct block_device *dev);

@@ -102,11 +102,12 @@ void trace_report(int dump)
     console_write("trace: summary complete\n");
 }
 
+#ifdef MONO_VERIFY
 void trace_block_bench(void)
 {
     static uint8_t page[BLOCK_SIZE];
     struct block_device *disk = block_find("virtio0");
-    if (!disk) disk = bio_device();
+    if (!disk) disk = ramdisk_bench_device();
     KASSERT(disk && disk->blocks >= 16);
     uint64_t start = trace_now();
     for (unsigned i = 0; i < 16; ++i) KASSERT(block_read(disk, i, page) == 0);
@@ -119,7 +120,7 @@ void trace_block_bench(void)
     field(" bytes_per_pass=", 16u * BLOCK_SIZE);
     field(" seq_read_ticks=", sequential);
     field(" random_read_ticks=", random);
-    int scratch = strcmp(disk->name, "ram0") == 0;
+    int scratch = strcmp(disk->name, "ram-bench") == 0;
 #if defined(MONO_VERIFY) && !defined(PLATFORM_ZYNQ)
     scratch |= strcmp(disk->name, "virtio0") == 0 && virtio_blk_fixture_ok();
 #endif
@@ -135,3 +136,5 @@ void trace_block_bench(void)
     }
     console_write("\n");
 }
+
+#endif
