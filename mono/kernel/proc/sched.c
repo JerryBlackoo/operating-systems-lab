@@ -1,6 +1,7 @@
 #include "proc/proc.h"
 
 #include "arch.h"
+#include "clock/clock.h"
 #include "lib/kprintf.h"
 #include "mm/vm.h"
 
@@ -12,7 +13,30 @@ static int need_resched;
 static int last_pick;
 
 void swtch(struct context *old, struct context *new);
-struct proc *proc_at(int index);
+void sched_make_ready(struct proc *p)
+{
+    uint64_t flags = arch_intr_save();
+#ifdef MONO_VERIFY
+    if (p->state != PROC_READY) {
+        p->ready_since = clock_ticks();
+    }
+#endif
+    p->state = PROC_READY;
+    arch_intr_restore(flags);
+}
+
+static void record_dispatch(struct proc *p)
+{
+#ifdef MONO_VERIFY
+    uint64_t wait = clock_ticks() - p->ready_since;
+    if (wait > p->max_ready_wait) {
+        p->max_ready_wait = wait;
+    }
+    p->dispatches++;
+#else
+    (void)p;
+#endif
+}
 
 static struct proc *pick_next(void)
 {
@@ -24,7 +48,7 @@ static struct proc *pick_next(void)
          * 必须允许恢复，否则启动会永久停在半途。进入 idle 后它是
          * SLEEPING，不会被选中。 */
         p = proc_at(i);
-        if (p != 0 && p->state == PROC_READY) {
+        if (p != 0 && p != proc_idle() && p->state == PROC_READY) {
             last_pick = i;
             return p;
         }
@@ -60,13 +84,14 @@ void sched(void)
         last_pick = (int)(next - proc_at(0));
     }
 
+    record_dispatch(next);
     if (prev == next) {
         next->state = PROC_RUNNING;
         return;
     }
 
     if (prev->state == PROC_RUNNING) {
-        prev->state = PROC_READY;
+        sched_make_ready(prev);
     }
     next->state = PROC_RUNNING;
     current = next;
@@ -79,7 +104,7 @@ void yield(void)
     uint64_t flags = arch_intr_save();
 
     if (current->state == PROC_RUNNING) {
-        current->state = PROC_READY;
+        sched_make_ready(current);
     }
     sched();
     arch_intr_restore(flags);

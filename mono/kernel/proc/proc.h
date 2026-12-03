@@ -71,6 +71,11 @@ struct proc {
     int vm_evict_count; /* 本进程页面被换出的次数 */
     void (*kthread_fn)(void);
     uint64_t sleep_until;
+#ifdef MONO_VERIFY
+    uint64_t ready_since;
+    uint64_t max_ready_wait;
+    unsigned dispatches;
+#endif
 };
 
 extern struct proc *current;
@@ -90,6 +95,7 @@ void thread_exit(void) __attribute__((noreturn));
 void idle_loop(void);
 
 void sched(void);
+void sched_make_ready(struct proc *p);
 void yield(void);
 void sched_tick(void);
 int sched_need_resched(void);

@@ -84,6 +84,9 @@ void kmain(void)
     sched_demo_start();
     banker_selftest();
     prodcons_selftest();
+#ifdef MONO_VERIFY
+    sem_fifo_selftest();
+#endif
     arch_intr_disable();
     current->state = PROC_SLEEPING;
     sched();

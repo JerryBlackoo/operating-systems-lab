@@ -21,19 +21,23 @@ def verify(args):
         (b"sh> ", b"help\n"),
         (b"commands: help ps cat echo fork_test mkdir exit", b"cat /motd\n"),
         (b"Welcome to operating-systems-lab", b"mkdir /smoke-dir\n"),
-        (b"mkdir: ok", None),
+        (b"mkdir: ok", b"fork_test\n"),
+        (b"fork_test: child", None),
     ]
     required = [
         b"[mem] selftest: pages returned", b"[vm] selftest map/unmap ok",
         b"[bio] pattern rw ok", b"[sync] prodcons ok count=1000",
         b"[verify] lifecycle rollback ok exec=", b"[verify] mapping ownership and rollback ok",
+        b"[verify] semaphore FIFO and handoff ok rounds=4",
+        b"[verify] scheduler worker-a dispatches=", b"[verify] scheduler worker-b dispatches=",
+        b"fork_test: parent",
     ]
     if args.arch == "riscv":
         required.append(b"faulttest: demand paging and swap ok")
     cursor = 0
     stage = 0
     failure = "timed out"
-    errors = re.compile(rb"FAILED|panic|\[sync\] order error|\[vm\] selftest: .+|mkdir: failed|cat: cannot open")
+    errors = re.compile(rb"FAILED|\[panic\]|PANIC|\[sync\] order error|\[vm\] selftest: .+|mkdir: failed|cat: cannot open|fork_test: failed")
     try:
         with selectors.DefaultSelector() as sel:
             sel.register(proc.stdout, selectors.EVENT_READ)

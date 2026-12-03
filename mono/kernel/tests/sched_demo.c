@@ -11,6 +11,13 @@ static void kworker(void)
         }
         sched_check();
     }
+#ifdef MONO_VERIFY
+    if (current->dispatches == 0) {
+        panic("[verify] worker was not dispatched");
+    }
+    kprintf("[verify] scheduler %s dispatches=%d max_wait_ticks=%d\n",
+            current->name, (int)current->dispatches, (int)current->max_ready_wait);
+#endif
     kprintf("[sched] pid=%d done\n", current->pid);
     thread_exit();
 }

@@ -59,7 +59,7 @@ void console_input_poll(void)
         struct proc *p = console_waiters[i];
 
         if (p != 0 && p->state == PROC_SLEEPING) {
-            p->state = PROC_READY;
+            sched_make_ready(p);
         }
     }
     console_nwait = 0;

@@ -159,7 +159,7 @@ static void build_initial_frame(struct proc *p)
     p->tf->sstatus = SSTATUS_SPIE | SSTATUS_SUM;
     p->ctx.ra = (uint64_t)(uintptr_t)forkret;
     p->ctx.sp = (uint64_t)(uintptr_t)proc_kstack_top(p);
-    p->state = PROC_READY;
+    sched_make_ready(p);
 }
 
 static struct proc *user_create(const char *name, const char *image)
@@ -333,7 +333,7 @@ struct proc *proc_fork(void)
     }
     child->ctx.ra = (uint64_t)(uintptr_t)forkret;
     child->ctx.sp = (uint64_t)(uintptr_t)proc_kstack_top(child);
-    child->state = PROC_READY;
+    sched_make_ready(child);
 
     if (parent->heap_top > USER_HEAP_BASE) {
         sample_va = USER_HEAP_BASE;
@@ -527,7 +527,7 @@ static void build_user_frame(struct proc *p)
     p->tf->cpsr = 0x10;
     p->ctx.lr = (uint32_t)(uintptr_t)forkret;
     p->ctx.sp = (uint32_t)(uintptr_t)proc_kstack_top(p);
-    p->state = PROC_READY;
+    sched_make_ready(p);
 }
 
 static struct proc *user_create(const char *name, const char *image)
@@ -638,7 +638,7 @@ struct proc *proc_fork(void)
     child->tf->r[0] = 0;
     child->ctx.lr = (uint32_t)(uintptr_t)forkret;
     child->ctx.sp = (uint32_t)(uintptr_t)proc_kstack_top(child);
-    child->state = PROC_READY;
+    sched_make_ready(child);
 
     kprintf("[vm] ARM fork parent pid=%d child pid=%d\n", parent->pid, child->pid);
     proc_fd_copy(child, parent);
