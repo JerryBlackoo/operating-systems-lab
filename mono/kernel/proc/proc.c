@@ -93,9 +93,10 @@ struct proc *proc_alloc(void)
             p->tf = 0;
             p->wait_pid = -1;
             p->parent = 0;
+            p->cwd = vfs_root();
             sched_set_hints(p, 10, 64, UINT64_MAX);
-            for (int fd = 0; fd < 8; fd++) {
-                p->fd[fd] = -1;
+            for (int fd = 0; fd < VFS_MAX_FD; fd++) {
+                p->fds.slots[fd] = -1;
             }
             result = p;
             break;

@@ -2,6 +2,7 @@
 #define KERNEL_PROC_PROC_H
 
 #include <stdint.h>
+#include "fs/vfs.h"
 
 #ifdef PLATFORM_ZYNQ
 #include "arch/arm/trap.h"
@@ -66,7 +67,8 @@ struct proc {
     int wait_pid;
     int waiting_for_child;
     struct proc *parent;
-    int fd[8];
+    struct fdtable fds;
+    struct vpath cwd;
     int heap_pages;     /* 当前进程已驻留的堆页数（RISC-V 请求分页用） */
     int vm_fault_count; /* 本进程生命周期内的缺页次数 */
     int vm_evict_count; /* 本进程页面被换出的次数 */

@@ -9,6 +9,43 @@ static void prompt(void)
 }
 
 #ifdef MONO_VERIFY
+static void check_vfs(void)
+{
+    struct os_stat st;
+    struct os_dirent entries[4];
+    char buf[5] = {0};
+    int valid = os_mkdir("/tmp/vfs") == 0 &&
+                os_chdir("/tmp/vfs") == 0 &&
+                os_rmdir("/tmp/vfs") == OS_EBUSY;
+    long fd = os_open("note", OS_O_RDWR | OS_O_CREATE);
+    long same = os_dup((int)fd);
+    valid &= fd >= 3 && same >= 3 &&
+             os_write((int)fd, "abcd", 4) == 4 &&
+             os_lseek((int)same, -2, OS_SEEK_END) == 2 &&
+             os_read((int)fd, buf, 2) == 2 && buf[0] == 'c' && buf[1] == 'd' &&
+             os_rename("note", "../moved") == 0 &&
+             os_stat("../moved", &st) == 0 && st.size == 4 && st.type == OS_FT_REG &&
+             os_chmod("../moved", 0444) == 0 &&
+             os_open("../moved", OS_O_WRONLY) == OS_EPERM &&
+             os_unlink("../moved") == 0 && os_open("../moved", 0) == OS_ENOENT &&
+             os_lseek((int)fd, 0, OS_SEEK_SET) == 0 &&
+             os_read((int)same, buf, 4) == 4 && buf[0] == 'a' && buf[3] == 'd' &&
+             os_close((int)fd) == 0 && os_close((int)same) == 0;
+    long dev = os_open("/dev", OS_O_RDONLY);
+    valid &= dev >= 3 &&
+             os_getdents((int)dev, entries, sizeof(entries)) >= 2 * (long)sizeof(entries[0]) &&
+             entries[0].type == OS_FT_DEV && entries[1].type == OS_FT_DEV &&
+             os_close((int)dev) == 0 &&
+             os_chdir("..") == 0 && os_rmdir("vfs") == 0 && os_chdir("/") == 0;
+    if (!valid) {
+        os_puts("[verify] VFS lifecycle FAILED\n");
+        os_exit(1);
+    }
+    os_puts("[verify] VFS relative paths permissions devfs and shared descriptors ok\n");
+}
+#endif
+
+#ifdef MONO_VERIFY
 static void check_syscall_buffers(void)
 {
     char buf[2] = {0};
@@ -76,6 +113,7 @@ int main(void)
 
 #ifdef MONO_VERIFY
     check_syscall_buffers();
+    check_vfs();
 #endif
     prompt();
     for (;;) {

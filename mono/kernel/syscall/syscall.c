@@ -121,10 +121,10 @@ static int64_t sys_sbrk(int64_t delta)
 
 static struct file *fd_file(uint64_t fd)
 {
-    if (fd < 3 || fd >= 8 || current->fd[fd] <= 0) {
+    if (fd < 3 || fd >= VFS_MAX_FD || current->fds.slots[fd] <= 0) {
         return 0;
     }
-    int index = current->fd[fd] - 1;
+    int index = current->fds.slots[fd] - 1;
     if (index < 0 || index >= FS_MAX_FILES) {
         return 0;
     }
@@ -133,77 +133,36 @@ static struct file *fd_file(uint64_t fd)
     return fs_file_at(index);
 }
 
+static int next_fd(void)
+{
+    for (int fd = 3; fd < VFS_MAX_FD; ++fd) {
+        if (current->fds.slots[fd] <= 0) return fd;
+    }
+    return OS_EBADF;
+}
+
 static int64_t sys_open(uint64_t uva_path, uint64_t flags)
 {
-    char path[64];
-    struct file *f;
-    int fd;
-    int ino = -1;
-    int dev = 0;
-    int index;
-
+    char path[VFS_PATH_MAX];
     if (copy_string_from_user(current->pagetable, path, uva_path, sizeof(path)) != 0) {
         return OS_EFAULT;
     }
-    /* flags 低两位是访问模式；3 未定义，拒绝而不是带着无效模式打开。 */
-    if ((flags & 3) == 3) {
+    if ((flags & ~((uint64_t)(3u | OS_O_CREATE | OS_O_TRUNC))) || (flags & 3u) == 3u) {
         return OS_EINVAL;
     }
-    /* O_TRUNC 必须带写权限；在创建文件之前拒绝，避免失败却留下新文件。 */
-    if ((flags & OS_O_TRUNC) != 0 && (flags & 3) == OS_O_RDONLY) {
+    if ((flags & OS_O_TRUNC) && (flags & 3u) == OS_O_RDONLY) {
         return OS_EPERM;
     }
-
-    /* 先预留 fd 与文件表槽位，再做路径创建/截断；否则 ENOMEM/EBADF
-     * 会让调用失败但文件已经被创建或清空。 */
-    for (fd = 3; fd < 8; fd++) {
-        if (current->fd[fd] <= 0) {
-            break;
-        }
+    int fd = next_fd();
+    if (fd < 0) return fd;
+    struct file *f = fs_file_alloc();
+    if (!f) return OS_ENOMEM;
+    int err = vfs_open(current->cwd, path, (unsigned)flags, f);
+    if (err < 0) {
+        fs_file_free(f);
+        return err;
     }
-    if (fd >= 8) {
-        return OS_EBADF;
-    }
-    f = fs_file_alloc();
-    if (f == 0) {
-        return OS_ENOMEM;
-    }
-
-    if (strncmp(path, "/dev/", 5) == 0) {
-        /* 设备号即 devices[] 下标；0 是 console，当前未实现为可 open 设备。 */
-        dev = dev_lookup(path + 5);
-        if (dev <= 0) {
-            fs_file_free(f);
-            return OS_ENOENT;
-        }
-    } else {
-        ino = fs_lookup(path);
-        if (ino < 0 && (flags & OS_O_CREATE) != 0) {
-            ino = fs_create(path, 1);
-        }
-        if (ino < 0) {
-            fs_file_free(f);
-            return OS_ENOENT;
-        }
-    }
-
-    if (dev == 0 && (flags & OS_O_TRUNC) != 0) {
-        if (fs_is_dir(ino) != 0) {
-            fs_file_free(f);
-            return OS_EINVAL;
-        }
-        if (fs_truncate(ino) != 0) {
-            fs_file_free(f);
-            return OS_EIO;
-        }
-    }
-
-    f->ino = ino;
-    f->dev = dev;
-    f->off = 0;
-    f->flags = (int)flags;
-    index = fs_file_index(f);
-    current->fd[fd] = index + 1;
+    current->fds.slots[fd] = fs_file_index(f) + 1;
     return fd;
 }
 
@@ -215,7 +174,7 @@ static int64_t sys_close(uint64_t fd)
         return OS_EBADF;
     }
     fs_file_free(f);
-    current->fd[fd] = -1;
+    current->fds.slots[fd] = -1;
     return 0;
 }
 
@@ -261,7 +220,7 @@ static int64_t sys_write(uint64_t fd, uint64_t uva, uint64_t len)
             return wrote;
         }
         /* 目录的数据块是文件系统元数据；按普通文件写入会伪造目录项。 */
-        if (fs_is_dir(f->ino) != 0) {
+        if (f->devfs || fs_is_dir(f->ino) != 0) {
             return OS_EINVAL;
         }
         while (done < len) {
@@ -360,7 +319,7 @@ static int64_t sys_read(uint64_t fd, uint64_t uva, uint64_t len)
         }
         /* 目录数据是文件系统元数据；按普通文件读取只会把 dirent 原始字节
          * 泄露给用户，和 write 路径一样直接拒绝。 */
-        if (fs_is_dir(f->ino) != 0) {
+        if (f->devfs || fs_is_dir(f->ino) != 0) {
             return OS_EINVAL;
         }
         if (len > sizeof(buffer)) {
@@ -455,6 +414,83 @@ static int64_t sys_read(uint64_t fd, uint64_t uva, uint64_t len)
     return (int64_t)n;
 }
 
+static int64_t sys_dup(uint64_t old)
+{
+    struct file *f = fd_file(old);
+    if (!f) return OS_EBADF;
+    int new = next_fd();
+    if (new < 0) return new;
+    fs_file_dup(f);
+    current->fds.slots[new] = current->fds.slots[old];
+    return new;
+}
+
+static int64_t sys_lseek(uint64_t fd, int64_t offset, uint64_t how)
+{
+    struct file *f = fd_file(fd);
+    if (!f) return OS_EBADF;
+    struct fs_inode in;
+    if (f->devfs || fs_node(f->ino, &in) != 0 || in.type != OS_FT_REG) return OS_EINVAL;
+    int64_t base;
+    switch (how) {
+    case OS_SEEK_SET: base = 0; break;
+    case OS_SEEK_CUR: base = f->off; break;
+    case OS_SEEK_END: base = in.size; break;
+    default: return OS_EINVAL;
+    }
+    if (offset < -base || offset > (int64_t)UINT32_MAX - base) return OS_EINVAL;
+    f->off = (uint32_t)(base + offset);
+    return f->off;
+}
+
+static int64_t sys_getdents(uint64_t fd, uint64_t uva, uint64_t len)
+{
+    struct file *f = fd_file(fd);
+    if (!f) return OS_EBADF;
+    if (len < sizeof(struct os_dirent) || !user_range_valid(uva, len)) return OS_EINVAL;
+    uint64_t done = 0;
+    while (len - done >= sizeof(struct os_dirent)) {
+        struct os_dirent entry;
+        int ret = vfs_readdir(f, &entry);
+        if (ret <= 0) return done ? (int64_t)done : ret;
+        if (copy_to_user(current->pagetable, uva + done, &entry, sizeof(entry)) != 0) {
+            return done ? (int64_t)done : OS_EFAULT;
+        }
+        ++f->off;
+        done += sizeof(entry);
+    }
+    return (int64_t)done;
+}
+
+static int64_t sys_path(uint64_t nr, uint64_t uva, uint64_t arg)
+{
+    char path[VFS_PATH_MAX];
+    if (copy_string_from_user(current->pagetable, path, uva, sizeof(path)) != 0) {
+        return OS_EFAULT;
+    }
+    struct vpath cwd = current->cwd;
+    if (nr == OS_SYS_MKDIR) return vfs_mkdir(cwd, path);
+    if (nr == OS_SYS_UNLINK || nr == OS_SYS_RMDIR) return vfs_unlink(cwd, path, nr == OS_SYS_RMDIR);
+    if (nr == OS_SYS_CHMOD) return arg <= 0777 ? vfs_chmod(cwd, path, (unsigned)arg) : OS_EINVAL;
+    if (nr == OS_SYS_RENAME) {
+        char dest[VFS_PATH_MAX];
+        if (copy_string_from_user(current->pagetable, dest, arg, sizeof(dest)) != 0) return OS_EFAULT;
+        return vfs_rename(cwd, path, dest);
+    }
+    struct vpath target;
+    struct os_stat st;
+    int ret = vfs_lookup(cwd, path, &target);
+    if (ret < 0) return ret;
+    ret = vfs_stat(target, &st);
+    if (ret < 0) return ret;
+    if (nr == OS_SYS_CHDIR) {
+        if (st.type != OS_FT_DIR || !(st.mode & 0100)) return OS_EPERM;
+        current->cwd = target;
+        return 0;
+    }
+    return copy_to_user(current->pagetable, arg, &st, sizeof(st)) == 0 ? 0 : OS_EFAULT;
+}
+
 #ifdef PLATFORM_ZYNQ
 /* ARM SVC 入口用 32 位寄存器传参；转成公共 64 位 ABI。 */
 int64_t arm_syscall_dispatch(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2)
@@ -463,6 +499,7 @@ int64_t arm_syscall_dispatch(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2)
         /* sbrk 的增量和 waitpid 选择器都是有符号 32 位。 */
         return syscall_dispatch(nr, (uint64_t)(int64_t)(int32_t)a0, a1, a2);
     }
+    if (nr == OS_SYS_LSEEK) return syscall_dispatch(nr, a0, (uint64_t)(int64_t)(int32_t)a1, a2);
     return syscall_dispatch(nr, a0, a1, a2);
 }
 #endif
@@ -474,13 +511,13 @@ void proc_exit_cleanup(void)
     console_waiter_remove(current);
 
     /* 归还该进程占用的文件表槽位，避免退出时泄漏。 */
-    for (int fd = 3; fd < 8; fd++) {
-        if (current->fd[fd] > 0) {
+    for (int fd = 3; fd < VFS_MAX_FD; fd++) {
+        if (current->fds.slots[fd] > 0) {
             struct file *f = fd_file((uint64_t)fd);
             if (f != 0) {
                 fs_file_free(f);
             }
-            current->fd[fd] = -1;
+            current->fds.slots[fd] = -1;
         }
     }
     vm_swap_release(current);
@@ -520,16 +557,15 @@ int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
         return sys_open(a0, a1);
     case OS_SYS_CLOSE:
         return sys_close(a0);
-    case OS_SYS_MKDIR: {
-        char path[64];
-        if (copy_string_from_user(current->pagetable, path, a0, sizeof(path)) != 0) {
-            return OS_EFAULT;
-        }
-        if (fs_lookup(path) >= 0) {
-            return OS_EEXIST;
-        }
-        return fs_mkdir(path) >= 0 ? 0 : OS_EIO;
-    }
+    case OS_SYS_MKDIR: case OS_SYS_STAT: case OS_SYS_CHDIR: case OS_SYS_CHMOD:
+    case OS_SYS_UNLINK: case OS_SYS_RMDIR: case OS_SYS_RENAME:
+        return sys_path(nr, a0, a1);
+    case OS_SYS_DUP:
+        return sys_dup(a0);
+    case OS_SYS_LSEEK:
+        return sys_lseek(a0, (int64_t)a1, a2);
+    case OS_SYS_GETDENTS:
+        return sys_getdents(a0, a1, a2);
     case OS_SYS_GETPID:
         return current->pid;
     case OS_SYS_YIELD:

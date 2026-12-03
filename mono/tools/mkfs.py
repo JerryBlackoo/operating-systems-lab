@@ -5,7 +5,7 @@
   block 0      superblock
   block 1      inode bitmap
   block 2      data bitmap
-  block 3      inode table (64 * 40 bytes)
+  block 3      inode table (64 * 48 bytes)
   block 4..    data blocks（/motd 占 motd_blocks 块，随后是根目录块）
 
 根目录 inode 0，/motd 使用 inode 1 和若干数据块。
@@ -23,6 +23,7 @@ DATA_BITMAP = 2
 INODE_TABLE = 3
 DATA_START = 4
 MAGIC = 0x4F534C42
+VERSION = 2
 
 
 def main() -> int:
@@ -46,7 +47,7 @@ def main() -> int:
 
     # superblock
     struct.pack_into(
-        "<7I",
+        "<8I",
         image,
         block(0),
         MAGIC,
@@ -56,6 +57,7 @@ def main() -> int:
         DATA_BITMAP,
         INODE_TABLE,
         DATA_START,
+        VERSION,
     )
 
     # inode bitmap: root + motd
@@ -67,8 +69,9 @@ def main() -> int:
 
     # inode table: type, nlink, size, direct[8]
     def inode(index: int, itype: int, size: int, direct: list[int]) -> None:
-        offset = block(INODE_TABLE) + index * 40
+        offset = block(INODE_TABLE) + index * 48
         struct.pack_into("<HHI", image, offset, itype, 1, size)
+        struct.pack_into("<HH", image, offset + 40, 0o755 if itype == 2 else 0o644, 0)
         for i, value in enumerate(direct[:8]):
             struct.pack_into("<I", image, offset + 8 + i * 4, value)
 

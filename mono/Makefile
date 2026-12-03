@@ -68,7 +68,7 @@ COMMON_SRCS := kernel/boot/boot.c kernel/lib/string.c kernel/lib/kprintf.c \
                kernel/sync/sem.c kernel/sync/mutex.c kernel/sync/wait.c kernel/sync/banker.c \
                kernel/syscall/syscall.c kernel/mm/vm.c kernel/mm/trap_vm.c kernel/mm/uaccess.c kernel/mm/address_space.c \
                kernel/block/block.c kernel/block/ramdisk.c \
-               kernel/fs/bio.c kernel/fs/fs.c kernel/fs/disk_sched.c \
+               kernel/fs/bio.c kernel/fs/fs.c kernel/fs/vfs.c kernel/fs/disk_sched.c \
                kernel/dev/device.c kernel/memory/pmm.c kernel/memory/heap.c
 ifeq ($(MODE),verify)
 COMMON_SRCS += kernel/tests/boot_selftest.c kernel/tests/sched_demo.c kernel/tests/prodcons.c
@@ -216,7 +216,7 @@ $(PMM_HOST): tests/pmm_host.c kernel/memory/pmm.c kernel/memory/memory.h Makefil
 FS_HOST := build/host/fs
 $(FS_HOST): tests/fs_host.c kernel/fs/fs.c kernel/fs/fs.h kernel/fs/bio.c kernel/fs/bio.h kernel/block/block.c kernel/block/block.h kernel/block/ramdisk.c kernel/lib/string.c kernel/lib/string.h Makefile
 	@mkdir -p $(dir $@)
-	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -O2 -fno-builtin -Ikernel \
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -O2 -fno-builtin -Ikernel -I. \
 	    tests/fs_host.c kernel/fs/fs.c kernel/fs/bio.c kernel/block/block.c kernel/block/ramdisk.c kernel/lib/string.c -o $@
 
 test-host: $(PMM_HOST) $(FS_HOST)

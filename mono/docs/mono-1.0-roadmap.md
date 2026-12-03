@@ -86,3 +86,9 @@ Mutex 有所有者检查；Wait Queue 在 IRQ 排斥内完成登记、释放 mut
 `block_device` 提供容量、注册、读写、flush；`bio_request` 在提交前验证区间和计数，后端返回完成状态与原始错误。缓存改为可绑定设备的写穿缓存，读取失败不发布缓存，写入失败将缓存项失效。当前根文件系统仍默认使用 RAM Disk；VirtIO 挂载、文件系统层错误传播和持久格式校验安排在 G24–G25。
 
 RISC-V QEMU virt 增加 VirtIO 1.2 Modern MMIO 块设备驱动，握手并协商版本/只读/flush，建立一组描述符/avail/used 环，以有界轮询等待完成。当前单核一次服务一个请求，不宣称异步/中断驱动或多队列。Verify 仅使用临时 QEMU 测试盘并启动 snapshot，执行实际读、写、flush 及越界拒绝；不把用户磁盘当测试介质。SD/MMC 归入 Zynq 硬件交付，目前没有实板验收。
+
+## G24：VFS、描述符与目录生命周期
+
+VFS 从 cwd 逐级解析路径，支持相对路径及 `.`、`..`，跨过 root 与只读结构的 devfs 挂载点。文件对象和 fdtable 分离；dup 与 fork 共用打开文件位置，cwd 按 inode 而不是路径继承。实现 stat、unlink、rmdir、rename、lseek、dup、getdents、chdir 和 chmod。打开文件可在 unlink 后继续读写，最后一个打开引用释放后才回收 inode 和数据块。移除非空或正被进程当作 cwd 的目录失败；rename 不覆盖目标，拒绝目录循环；仅有单用户 mode 位权限，没有 UID/GID、硬链接和挂载命名空间。
+
+OSFS v2 每 inode 有八个直接块和一个间接块，同时支持稀疏内容、边界短写、截断回收；镜像工具同步更新版本及布局。主机测试跨直接/间接边界和文件上限；QEMU 通过真实 syscall 覆盖跨目录改名、权限、删除后持有 fd、共享偏移、devfs 枚举。G25 才切换到已格式化设备并验证重启落盘。

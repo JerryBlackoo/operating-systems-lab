@@ -18,8 +18,8 @@
 /* fork 时子进程继承父进程的 fd 槽位；打开文件由 refs 共享。 */
 static void proc_fd_copy(struct proc *child, struct proc *parent)
 {
-    for (int fd = 3; fd < 8; fd++) {
-        int slot = parent->fd[fd];
+    for (int fd = 3; fd < VFS_MAX_FD; fd++) {
+        int slot = parent->fds.slots[fd];
         struct file *f;
 
         if (slot <= 0) {
@@ -30,7 +30,7 @@ static void proc_fd_copy(struct proc *child, struct proc *parent)
             continue;
         }
         fs_file_dup(f);
-        child->fd[fd] = slot;
+        child->fds.slots[fd] = slot;
     }
 }
 
@@ -182,6 +182,7 @@ struct proc *proc_fork(void)
     child->tf->x[10] = 0;
     child->ctx.ra = (uint64_t)(uintptr_t)forkret;
     child->ctx.sp = (uint64_t)(uintptr_t)proc_kstack_top(child);
+    child->cwd = parent->cwd;
     proc_fd_copy(child, parent);
     sched_make_ready(child);
 
@@ -376,6 +377,7 @@ struct proc *proc_fork(void)
     child->tf->r[0] = 0;
     child->ctx.lr = (uint32_t)(uintptr_t)forkret;
     child->ctx.sp = (uint32_t)(uintptr_t)proc_kstack_top(child);
+    child->cwd = parent->cwd;
     proc_fd_copy(child, parent);
     sched_make_ready(child);
 
@@ -551,7 +553,7 @@ void user_lifecycle_selftest(void)
     if (parent == 0 || file == 0) {
         panic("[verify] cannot build lifecycle fixture");
     }
-    parent->fd[3] = fs_file_index(file) + 1;
+    parent->fds.slots[3] = fs_file_index(file) + 1;
     current = parent;
     address_space_selftest(parent);
 

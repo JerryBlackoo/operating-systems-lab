@@ -27,6 +27,14 @@ enum {
     OS_SYS_PUTS = 0x000f,
     OS_SYS_WAITPID = 0x0010,
     OS_SYS_SLEEP   = 0x0011,
+    OS_SYS_UNLINK = 0x0012,
+    OS_SYS_RMDIR  = 0x0013,
+    OS_SYS_RENAME = 0x0014,
+    OS_SYS_LSEEK = 0x0015,
+    OS_SYS_DUP = 0x0016,
+    OS_SYS_GETDENTS = 0x0017,
+    OS_SYS_CHDIR = 0x0018,
+    OS_SYS_CHMOD = 0x0019,
     OS_SYS_VERIFY_IRQ_PREEMPTIONS = 0x7ff0,
 };
 
@@ -42,6 +50,7 @@ enum {
     OS_ENOSYS = -8,
     OS_EFAULT = -9,
     OS_ECHILD = -10,
+    OS_EBUSY = -11,
 };
 
 enum { OS_WNOHANG = 1 };
@@ -62,9 +71,18 @@ enum {
     OS_FT_DEV = 3,
 };
 
+enum { OS_SEEK_SET, OS_SEEK_CUR, OS_SEEK_END };
+
 struct os_stat {
     uint32_t type;
     uint32_t size;
+    uint32_t mode;
+};
+
+struct os_dirent {
+    uint32_t ino;
+    uint32_t type;
+    char name[28];
 };
 
 #ifdef __cplusplus

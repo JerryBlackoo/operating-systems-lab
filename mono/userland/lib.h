@@ -89,6 +89,25 @@ static inline long os_mkdir(const char *path)
     return os_syscall3(OS_SYS_MKDIR, (long)path, 0, 0);
 }
 
+static inline long os_stat(const char *path, struct os_stat *st)
+{ return os_syscall3(OS_SYS_STAT, (long)path, (long)st, 0); }
+static inline long os_chdir(const char *path)
+{ return os_syscall3(OS_SYS_CHDIR, (long)path, 0, 0); }
+static inline long os_unlink(const char *path)
+{ return os_syscall3(OS_SYS_UNLINK, (long)path, 0, 0); }
+static inline long os_rmdir(const char *path)
+{ return os_syscall3(OS_SYS_RMDIR, (long)path, 0, 0); }
+static inline long os_rename(const char *from, const char *to)
+{ return os_syscall3(OS_SYS_RENAME, (long)from, (long)to, 0); }
+static inline long os_dup(int fd)
+{ return os_syscall3(OS_SYS_DUP, fd, 0, 0); }
+static inline long os_lseek(int fd, long off, unsigned how)
+{ return os_syscall3(OS_SYS_LSEEK, fd, off, how); }
+static inline long os_getdents(int fd, struct os_dirent *out, unsigned long len)
+{ return os_syscall3(OS_SYS_GETDENTS, fd, (long)out, (long)len); }
+static inline long os_chmod(const char *path, unsigned mode)
+{ return os_syscall3(OS_SYS_CHMOD, (long)path, mode, 0); }
+
 static inline void os_ps(void)
 {
     os_syscall3(OS_SYS_PS, 0, 0, 0);

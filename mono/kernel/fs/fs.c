@@ -3,14 +3,16 @@
 #include "fs/bio.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
+#include "shared/abi/syscall.h"
 
 #define SUPER_BLOCK 0
 #define INODE_BITMAP_BLOCK 1
 #define DATA_BITMAP_BLOCK 2
 #define INODE_TABLE_BLOCK 3
 #define DATA_START_BLOCK 4
-#define DIRECT_COUNT 8u
-#define FILE_CAPACITY (DIRECT_COUNT * BLOCK_SIZE)
+#define DIRECT_COUNT FS_DIRECT_COUNT
+#define INDIRECT_COUNT (BLOCK_SIZE / sizeof(uint32_t))
+#define FILE_CAPACITY FS_MAX_FILE_SIZE
 
 _Static_assert(FS_MAX_INODES * sizeof(struct fs_inode) <= BLOCK_SIZE, "inode table exceeds its block");
 _Static_assert(DIRECT_COUNT == sizeof(((struct fs_inode *)0)->direct) / sizeof(uint32_t), "direct block count mismatch");
@@ -23,6 +25,7 @@ struct fs_super {
     uint32_t data_bitmap;
     uint32_t inode_start;
     uint32_t data_start;
+    uint32_t version;
 };
 
 static struct fs_super super;
@@ -76,7 +79,7 @@ static void inode_write(uint32_t ino, const struct fs_inode *in)
     brelse(b);
 }
 
-static int inode_alloc(int type)
+static int inode_alloc(int type, int parent, unsigned mode)
 {
     struct buf *b = fs_bread(INODE_BITMAP_BLOCK);
     int ino = -1;
@@ -96,6 +99,8 @@ static int inode_alloc(int type)
         memset(&in, 0, sizeof(in));
         in.type = (uint16_t)type;
         in.nlink = 1;
+        in.mode = (uint16_t)(mode & 0777u);
+        in.parent = (uint16_t)parent;
         inode_write((uint32_t)ino, &in);
     }
     return ino;
@@ -140,6 +145,70 @@ static void block_free(uint32_t block)
     brelse(b);
 }
 
+static int block_valid(uint32_t block)
+{
+    return block >= super.data_start && block < super.nblocks;
+}
+
+static int file_block(const struct fs_inode *in, uint32_t index, uint32_t *out)
+{
+    uint32_t block = 0;
+    if (index < DIRECT_COUNT) {
+        block = in->direct[index];
+    } else if (index - DIRECT_COUNT >= INDIRECT_COUNT) {
+        return -1;
+    } else if (in->indirect) {
+        if (!block_valid(in->indirect)) return -1;
+        struct buf *b = fs_bread(in->indirect);
+        memcpy(&block, b->data + (index - DIRECT_COUNT) * sizeof(block), sizeof(block));
+        brelse(b);
+    }
+    if (block && !block_valid(block)) return -1;
+    *out = block;
+    return 0;
+}
+
+static int file_add_block(struct fs_inode *in, uint32_t index, uint32_t block)
+{
+    if (index < DIRECT_COUNT) {
+        in->direct[index] = block;
+        return 0;
+    }
+    int fresh = 0;
+    if (!in->indirect) {
+        int table = block_alloc();
+        if (table < 0) return -1;
+        in->indirect = (uint32_t)table;
+        fresh = 1;
+    }
+    struct buf *b = fs_bread(in->indirect);
+    memcpy(b->data + (index - DIRECT_COUNT) * sizeof(block), &block, sizeof(block));
+    int rc = bwrite(b);
+    brelse(b);
+    if (rc != 0 && fresh) {
+        block_free(in->indirect);
+        in->indirect = 0;
+    }
+    return rc;
+}
+
+static void free_inode_blocks(const struct fs_inode *in)
+{
+    if (block_valid(in->indirect)) {
+        struct buf *b = fs_bread(in->indirect);
+        for (unsigned i = 0; i < INDIRECT_COUNT; ++i) {
+            uint32_t block;
+            memcpy(&block, b->data + i * sizeof(block), sizeof(block));
+            if (block && block != in->indirect) block_free(block);
+        }
+        brelse(b);
+        block_free(in->indirect);
+    }
+    for (unsigned i = 0; i < DIRECT_COUNT; ++i) {
+        if (in->direct[i]) block_free(in->direct[i]);
+    }
+}
+
 int fs_read(int ino, uint32_t off, void *dst, uint32_t len)
 {
     struct fs_inode in;
@@ -162,23 +231,19 @@ int fs_read(int ino, uint32_t off, void *dst, uint32_t len)
         uint32_t block_off = (off + done) % BLOCK_SIZE;
         uint32_t n = len - done;
 
-        if (block_index >= DIRECT_COUNT) {
-            break;
-        }
         if (n > BLOCK_SIZE - block_off) {
             n = BLOCK_SIZE - block_off;
         }
-        if (in.direct[block_index] == 0) {
+        uint32_t block;
+        if (file_block(&in, block_index, &block) != 0) return done ? (int)done : -1;
+        if (!block) {
             /* 多 fd 场景下 O_TRUNC 后另一 fd 从高偏移继续写会留下洞；
              * 洞按零页读取，而不是当成 EOF。 */
             memset(out + done, 0, n);
             done += n;
             continue;
         }
-        if (in.direct[block_index] < super.data_start || in.direct[block_index] >= super.nblocks) {
-            return done > 0 ? (int)done : -1;
-        }
-        struct buf *b = fs_bread(in.direct[block_index]);
+        struct buf *b = fs_bread(block);
         memcpy(out + done, b->data + block_off, n);
         brelse(b);
         done += n;
@@ -208,27 +273,27 @@ int fs_write(int ino, uint32_t off, const void *src, uint32_t len)
         uint32_t block_off = (off + done) % BLOCK_SIZE;
         uint32_t n = len - done;
 
-        if (block_index >= DIRECT_COUNT) {
-            break;
+        uint32_t block;
+        if (file_block(&in, block_index, &block) != 0) {
+            return done ? (int)done : -1;
         }
-        if (in.direct[block_index] == 0) {
-            int block = block_alloc();
-            if (block < 0) {
-                break;
-            }
-            in.direct[block_index] = (uint32_t)block;
-            allocated = 1;
+        int fresh = 0;
+        if (!block) {
+            int data = block_alloc();
+            if (data < 0) break;
+            block = (uint32_t)data;
+            fresh = 1;
         }
-        if (n > BLOCK_SIZE - block_off) {
-            n = BLOCK_SIZE - block_off;
-        }
-        if (in.direct[block_index] < super.data_start || in.direct[block_index] >= super.nblocks) {
-            break;
-        }
-        struct buf *b = fs_bread(in.direct[block_index]);
+        if (n > BLOCK_SIZE - block_off) n = BLOCK_SIZE - block_off;
+        struct buf *b = fs_bread(block);
         memcpy(b->data + block_off, input + done, n);
-        bwrite(b);
+        int rc = bwrite(b);
         brelse(b);
+        if (rc != 0 || (fresh && file_add_block(&in, block_index, block) != 0)) {
+            if (fresh) block_free(block);
+            break;
+        }
+        allocated |= fresh;
         done += n;
     }
 
@@ -252,14 +317,12 @@ int fs_truncate(int ino)
     if (in.type != 1) {
         return -1;
     }
-    for (unsigned i = 0; i < DIRECT_COUNT; i++) {
-        if (in.direct[i] != 0) {
-            block_free(in.direct[i]);
-            in.direct[i] = 0;
-        }
-    }
+    struct fs_inode old = in;
+    memset(in.direct, 0, sizeof(in.direct));
+    in.indirect = 0;
     in.size = 0;
     inode_write((uint32_t)ino, &in);
+    free_inode_blocks(&old);
     return 0;
 }
 
@@ -282,7 +345,7 @@ int fs_is_dir(int ino)
     return in.type == 2;
 }
 
-static int dir_lookup(int dir, const char *name)
+int fs_lookup_at(int dir, const char *name)
 {
     struct fs_dirent de;
     struct fs_inode in;
@@ -292,7 +355,7 @@ static int dir_lookup(int dir, const char *name)
         if (fs_readdir(dir, index, &de) != 0) {
             break;
         }
-        if (strcmp(de.name, name) == 0) {
+        if (de.name[0] && strncmp(de.name, name, sizeof(de.name)) == 0) {
             return de.ino < FS_MAX_INODES ? (int)de.ino : -1;
         }
     }
@@ -305,13 +368,26 @@ static int dir_add(int dir, const char *name, uint32_t ino)
     struct fs_dirent de;
 
     inode_read((uint32_t)dir, &in);
-    if (in.type != 2 || in.size > FILE_CAPACITY - sizeof(de) || in.size % sizeof(de) != 0) {
+    if (in.type != 2 || in.size % sizeof(de) != 0) {
+        return -1;
+    }
+    uint32_t at = in.size;
+    for (uint32_t i = 0; i < in.size / sizeof(de); ++i) {
+        if (fs_readdir(dir, i, &de) != 0) {
+            return -1;
+        }
+        if (!de.name[0]) {
+            at = i * (uint32_t)sizeof(de);
+            break;
+        }
+    }
+    if (at > FILE_CAPACITY - sizeof(de)) {
         return -1;
     }
     memset(&de, 0, sizeof(de));
     strncpy(de.name, name, sizeof(de.name) - 1);
     de.ino = ino;
-    return fs_write(dir, in.size, &de, sizeof(de)) == (int)sizeof(de) ? 0 : -1;
+    return fs_write(dir, at, &de, sizeof(de)) == (int)sizeof(de) ? 0 : -1;
 }
 
 int fs_lookup(const char *path)
@@ -342,7 +418,7 @@ int fs_lookup(const char *path)
             return -1;
         }
         name[n] = '\0';
-        current_ino = dir_lookup(current_ino, name);
+        current_ino = fs_lookup_at(current_ino, name);
         if (current_ino < 0) {
             return -1;
         }
@@ -388,6 +464,12 @@ static int split_parent(const char *path, char *parent, char *name)
     return 0;
 }
 
+int fs_node(int ino, struct fs_inode *out)
+{
+    inode_read((uint32_t)ino, out);
+    return out->type != 0 ? 0 : -1;
+}
+
 static void inode_free(uint32_t ino)
 {
     struct buf *b = fs_bread(INODE_BITMAP_BLOCK);
@@ -424,15 +506,155 @@ int fs_create(const char *path, int type)
         return -1;
     }
 
-    ino = inode_alloc(type);
+    return fs_create_at(parent_ino, name, type, type == 2 ? 0755u : 0644u);
+}
+
+static int name_valid(const char *name)
+{
+    if (!name || !*name || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+        return 0;
+    }
+    for (unsigned i = 0; i < sizeof(((struct fs_dirent *)0)->name); ++i) {
+        if (name[i] == '/') {
+            return 0;
+        }
+        if (!name[i]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int fs_create_at(int parent, const char *name, int type, unsigned mode)
+{
+    if (!name_valid(name) || !fs_is_dir(parent) || (type != 1 && type != 2) ||
+        fs_lookup_at(parent, name) >= 0) {
+        return -1;
+    }
+    int ino = inode_alloc(type, parent, mode);
     if (ino < 0) {
         return -1;
     }
-    if (dir_add(parent_ino, name, (uint32_t)ino) != 0) {
+    if (dir_add(parent, name, (uint32_t)ino) != 0) {
         inode_free((uint32_t)ino);
         return -1;
     }
     return ino;
+}
+
+static int dir_slot(int dir, const char *name)
+{
+    struct fs_inode in;
+    if (fs_node(dir, &in) != 0 || in.type != 2) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < in.size / sizeof(struct fs_dirent); ++i) {
+        struct fs_dirent de;
+        if (fs_readdir(dir, i, &de) != 0) {
+            return -1;
+        }
+        if (de.name[0] && strncmp(de.name, name, sizeof(de.name)) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static int dir_replace(int dir, int slot, const char *name, int ino)
+{
+    struct fs_dirent de = {{0}, 0};
+    if (name) {
+        strncpy(de.name, name, sizeof(de.name) - 1);
+        de.ino = (uint32_t)ino;
+    }
+    uint32_t off = (uint32_t)slot * sizeof(de);
+    return fs_write(dir, off, &de, sizeof(de)) == (int)sizeof(de) ? 0 : -1;
+}
+
+void fs_reclaim_unlinked(int ino)
+{
+    struct fs_inode in;
+    if (ino <= 0 || fs_node(ino, &in) != 0 || in.nlink) {
+        return;
+    }
+    inode_free((uint32_t)ino);
+    free_inode_blocks(&in);
+}
+
+int fs_unlink_at(int parent, const char *name, int directory)
+{
+    if (!name_valid(name)) {
+        return OS_EINVAL;
+    }
+    int slot = dir_slot(parent, name);
+    int ino = fs_lookup_at(parent, name);
+    struct fs_inode in;
+    if (slot < 0 || ino <= 0 || fs_node(ino, &in) != 0) {
+        return OS_ENOENT;
+    }
+    if ((in.type == 2) != directory) {
+        return OS_EINVAL;
+    }
+    if (directory) {
+        for (uint32_t i = 0; i < in.size / sizeof(struct fs_dirent); ++i) {
+            struct fs_dirent entry;
+            if (fs_readdir(ino, i, &entry) != 0 || entry.name[0]) {
+                return OS_EBUSY;
+            }
+        }
+    }
+    if (dir_replace(parent, slot, 0, 0) != 0) {
+        return OS_EIO;
+    }
+    in.nlink = 0;
+    inode_write((uint32_t)ino, &in);
+    return ino;
+}
+
+int fs_rename_at(int from, const char *oldname, int to, const char *newname)
+{
+    if (!name_valid(oldname) || !name_valid(newname) || !fs_is_dir(to)) {
+        return OS_EINVAL;
+    }
+    int slot = dir_slot(from, oldname);
+    int ino = fs_lookup_at(from, oldname);
+    struct fs_inode in;
+    if (slot < 0 || ino <= 0 || fs_node(ino, &in) != 0) {
+        return OS_ENOENT;
+    }
+    if (from == to && strcmp(oldname, newname) == 0) {
+        return 0;
+    }
+    if (fs_lookup_at(to, newname) >= 0) {
+        return OS_EEXIST; /* explicit non-replacing rename for Mono */
+    }
+    if (in.type == 2) {
+        int at = to;
+        for (unsigned i = 0; at != 0; ++i) {
+            struct fs_inode ancestor;
+            if (i == FS_MAX_INODES || at == ino ||
+                fs_node(at, &ancestor) != 0 || ancestor.type != 2) {
+                return OS_EINVAL;
+            }
+            at = ancestor.parent;
+        }
+    }
+    if (from == to) {
+        return dir_replace(from, slot, newname, ino) == 0 ? 0 : OS_EIO;
+    }
+    if (dir_add(to, newname, (uint32_t)ino) != 0) {
+        return OS_EIO;
+    }
+    if (dir_replace(from, slot, 0, 0) != 0) {
+        int newslot = dir_slot(to, newname);
+        if (newslot >= 0) {
+            (void)dir_replace(to, newslot, 0, 0);
+        }
+        return OS_EIO;
+    }
+    in.parent = (uint16_t)to;
+    inode_write((uint32_t)ino, &in);
+    return 0;
 }
 
 int fs_mkdir(const char *path)
@@ -451,6 +673,7 @@ void fs_init(void)
 
     memset(&super, 0, sizeof(super));
     super.magic = FS_MAGIC;
+    super.version = FS_VERSION;
     super.nblocks = RAMDISK_BLOCKS;
     super.ninodes = FS_MAX_INODES;
     super.inode_bitmap = INODE_BITMAP_BLOCK;
@@ -489,6 +712,7 @@ void fs_init(void)
     memset(&root, 0, sizeof(root));
     root.type = 2;
     root.nlink = 1;
+    root.mode = 0755;
     inode_write(0, &root);
 
     int motd = fs_create("/motd", 1);
@@ -558,6 +782,27 @@ void fs_file_dup(struct file *f)
     }
 }
 
+int fs_chmod(int ino, unsigned mode)
+{
+    struct fs_inode in;
+    if ((mode & ~0777u) != 0 || fs_node(ino, &in) != 0) {
+        return OS_EINVAL;
+    }
+    in.mode = (uint16_t)mode;
+    inode_write((uint32_t)ino, &in);
+    return 0;
+}
+
+int fs_inode_open(int ino)
+{
+    for (unsigned i = 0; i < FS_MAX_FILES; ++i) {
+        if (files[i].used && !files[i].devfs && files[i].ino == ino) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void fs_file_free(struct file *f)
 {
     if (f == 0 || f->used == 0) {
@@ -566,5 +811,8 @@ void fs_file_free(struct file *f)
     if (--f->refs <= 0) {
         f->used = 0;
         f->refs = 0;
+        if (!f->devfs && !fs_inode_open(f->ino)) {
+            fs_reclaim_unlinked(f->ino);
+        }
     }
 }

@@ -43,10 +43,11 @@ static unsigned char fill[BLOCK_SIZE * 8];
 
 static void full_disk_regression(void)
 {
-    struct fs_dirent zero;
-    memset(&zero, 0, sizeof(zero));
+    struct fs_dirent entries[BLOCK_SIZE / sizeof(struct fs_dirent)];
+    memset(entries, 0, sizeof(entries));
+    for (unsigned i = 0; i < sizeof(entries) / sizeof(entries[0]); ++i) strcpy(entries[i].name, "occupied");
     int dir = fs_lookup("/tmp");
-    assert(fs_write(dir, BLOCK_SIZE - sizeof(zero), &zero, sizeof(zero)) == (int)sizeof(zero));
+    assert(fs_write(dir, 0, entries, sizeof(entries)) == (int)sizeof(entries));
     memset(fill, 0x43, sizeof(fill));
     int first = -1;
     int written = 0;
@@ -113,9 +114,11 @@ int main(void)
     assert(fs_write(FS_MAX_INODES - 1, 0, "x", 1) == -1);
     assert(fs_write(file, UINT32_MAX, "x", 1) == 0);
     assert(fs_create(NULL, 1) == -1 && fs_create("/tmp/invalid", 3) == -1);
-    assert(fs_write(file, 8 * BLOCK_SIZE - 2, "abcd", 4) == 2);
-    assert(fs_read(file, 8 * BLOCK_SIZE - 2, data, sizeof(data)) == 2);
-    assert(data[0] == 'a' && data[1] == 'b');
+    assert(fs_write(file, 8 * BLOCK_SIZE - 2, "abcd", 4) == 4);
+    assert(fs_read(file, 8 * BLOCK_SIZE - 2, data, 4) == 4 && memcmp(data, "abcd", 4) == 0);
+    assert(fs_write(file, FS_MAX_FILE_SIZE - 2, "xyzz", 4) == 2);
+    assert(fs_read(file, FS_MAX_FILE_SIZE - 2, data, sizeof(data)) == 2);
+    assert(data[0] == 'x' && data[1] == 'y');
     assert(fs_read(file, BLOCK_SIZE + 1, data, 8) == 8);
     for (int i = 0; i < 8; i++) assert(data[i] == 0);
     assert(fs_truncate(file) == 0);
