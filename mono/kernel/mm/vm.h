@@ -34,6 +34,7 @@ uint64_t vm_translate(uint64_t pagetable, uint64_t va);
 void vm_switch(uint64_t pagetable);
 void vm_free(uint64_t pagetable);
 
+unsigned vm_table_pages(uint64_t pt);
 int vm_enabled(void);
 void vm_selftest(void);
 

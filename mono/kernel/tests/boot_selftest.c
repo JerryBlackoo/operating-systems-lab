@@ -21,6 +21,7 @@
 #include "sync/wait.h"
 #include "tests/prodcons.h"
 #include "tests/sched_demo.h"
+#include "trace/trace.h"
 
 static void pmm_selftest(void)
 {
@@ -121,6 +122,9 @@ static void wait_selftest(void)
 void boot_selftest_after_irq(void)
 {
     wait_selftest();
+#ifdef MONO_TRACE
+    trace_block_bench();
+#endif
     user_hello_init();
     user_fork_init();
     user_fault_init();

@@ -8,6 +8,7 @@
 #include "mm/vm.h"
 #include "proc/proc.h"
 #include "proc/user.h"
+#include "trace/trace.h"
 
 /* One persistent slot per (process slot, heap page). Payloads never move.
  * Owner PID protects reuse of a PCB slot. Clearing the bitmap is sufficient;
@@ -119,6 +120,7 @@ static int evict_proc_page(struct proc *p, uint64_t start, int skip_pid,
         if (young != 0) {
             continue; /* Clock gives recently accessed pages a second chance. */
         }
+        uint64_t started = trace_now();
         if (pa != zero_page && swap_save(p, swap_page_index(va), (void *)(uintptr_t)pa) != 0) {
             return 0;
         }
@@ -127,6 +129,7 @@ static int evict_proc_page(struct proc *p, uint64_t start, int skip_pid,
         if (p->heap_pages > 0) {
             p->heap_pages--;
         }
+        trace_end(TRACE_SWAPOUT, started, pa != zero_page ? PAGE_SIZE : 0);
         evict_count++;
         p->vm_evict_count++;
         evict_cursor = va + PAGE_SIZE;
@@ -207,7 +210,7 @@ static int cow_write(uint64_t va, uint64_t old, unsigned perm)
     return 1;
 }
 
-int vm_handle_fault(uint64_t va, int write, int exec)
+static int handle_fault(uint64_t va, int write, int exec)
 {
     if (current == 0 || current->mm == 0) {
         return 0;
@@ -252,7 +255,9 @@ int vm_handle_fault(uint64_t va, int write, int exec)
             return 0;
         }
     } else if (backing != 0) {
+        uint64_t started = trace_now();
         memcpy((void *)(uintptr_t)page, backing, PAGE_SIZE);
+        trace_end(TRACE_SWAPIN, started, PAGE_SIZE);
     } else {
         memset((void *)(uintptr_t)page, 0, PAGE_SIZE);
     }
@@ -267,6 +272,14 @@ int vm_handle_fault(uint64_t va, int write, int exec)
         current->heap_pages++;
     }
     return 1;
+}
+
+int vm_handle_fault(uint64_t va, int write, int exec)
+{
+    uint64_t started = trace_now();
+    int ok = handle_fault(va, write, exec);
+    trace_end(TRACE_FAULT, started, (uint64_t)ok);
+    return ok;
 }
 
 void vm_stats_print(void)

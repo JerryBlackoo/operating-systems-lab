@@ -66,7 +66,14 @@ FPGA_FLAGS := -DMONO_FPGA_ZYNQ=1 -DMONO_FPGA_GPIO_BASE=$(FPGA_GPIO_BASE) \
 else ifneq ($(FPGA_DEMO),off)
 $(error unsupported FPGA_DEMO=$(FPGA_DEMO))
 endif
-BUILD_DIR := build/$(ARCH)$(if $(filter-out release,$(MODE)),-$(MODE))$(if $(filter-out rr,$(SCHED)),-$(SCHED))$(if $(filter-out ram,$(ROOTDEV)),-$(ROOTDEV))$(CACHE_SUFFIX)$(if $(filter-out off,$(FPGA_DEMO)),-fpga-$(FPGA_DEMO))$(if $(filter zynq-gpio,$(FPGA_DEMO)),-$(FPGA_GPIO_BASE)-$(FPGA_GPIO_IRQ)-$(FPGA_GPIO_MASK))
+TRACE ?= $(if $(filter verify,$(MODE)),1,0)
+ifeq ($(TRACE),1)
+TRACE_FLAGS := -DMONO_TRACE=1
+TRACE_SUFFIX := $(if $(filter-out verify,$(MODE)),-trace)
+else ifneq ($(TRACE),0)
+$(error TRACE must be 0 or 1)
+endif
+BUILD_DIR := build/$(ARCH)$(if $(filter-out release,$(MODE)),-$(MODE))$(if $(filter-out rr,$(SCHED)),-$(SCHED))$(if $(filter-out ram,$(ROOTDEV)),-$(ROOTDEV))$(CACHE_SUFFIX)$(TRACE_SUFFIX)$(if $(filter-out off,$(FPGA_DEMO)),-fpga-$(FPGA_DEMO))$(if $(filter zynq-gpio,$(FPGA_DEMO)),-$(FPGA_GPIO_BASE)-$(FPGA_GPIO_IRQ)-$(FPGA_GPIO_MASK))
 KERNEL := $(BUILD_DIR)/kernel.elf
 VERIFY_LOG ?= $(BUILD_DIR)/verify-boot.log
 ifeq ($(MODE),verify)
@@ -95,7 +102,7 @@ OPT_verify := -O2 -g -DMONO_VERIFY=1 -DMONO_VERIFY_REV=\"$(VERIFY_REV)\"
 WARN_FLAGS := -Wall -Wextra $(if $(filter 1,$(STRICT)),-Werror)
 COMMON_CFLAGS := -ffreestanding -fno-builtin -fno-stack-protector \
                  -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables \
-                 -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) $(ROOT_FLAGS) $(CACHE_FLAGS) $(FPGA_FLAGS) -DMONO_SCHED_POLICY=$(SCHED_$(SCHED)) -Ikernel -I.
+                 -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) $(ROOT_FLAGS) $(CACHE_FLAGS) $(FPGA_FLAGS) $(TRACE_FLAGS) -DMONO_SCHED_POLICY=$(SCHED_$(SCHED)) -Ikernel -I.
 
 COMMON_SRCS := kernel/boot/boot.c kernel/irq/irq.c kernel/clock/clock.c kernel/lib/string.c kernel/lib/kprintf.c \
                kernel/proc/proc.c kernel/proc/thread.c kernel/proc/sched.c kernel/proc/user.c \
@@ -104,6 +111,9 @@ COMMON_SRCS := kernel/boot/boot.c kernel/irq/irq.c kernel/clock/clock.c kernel/l
                kernel/block/block.c kernel/block/ramdisk.c \
                kernel/fs/bio.c kernel/fs/fs.c kernel/fs/vfs.c kernel/fs/disk_sched.c \
                kernel/dev/device.c kernel/memory/pmm.c kernel/memory/heap.c
+ifeq ($(TRACE),1)
+COMMON_SRCS += kernel/trace/trace.c
+endif
 ifneq ($(FPGA_DEMO),off)
 COMMON_SRCS += kernel/drivers/fpga/axi_gpio.c
 endif
@@ -159,7 +169,7 @@ DEPFLAGS := -MMD -MP
 LDFLAGS := -nostdlib -Wl,-T,$(LDSCRIPT) -Wl,-Map,$(BUILD_DIR)/kernel.map $(LDFLAGS_EXTRA)
 
 USER_CFLAGS := $(USER_ARCH_CFLAGS) -ffreestanding -fno-builtin -fno-pie \
-               -fno-stack-protector -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) $(ROOT_FLAGS) $(CACHE_FLAGS) $(FPGA_FLAGS) -DMONO_SCHED_POLICY=$(SCHED_$(SCHED)) -I.
+               -fno-stack-protector -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) $(ROOT_FLAGS) $(CACHE_FLAGS) $(FPGA_FLAGS) $(TRACE_FLAGS) -DMONO_SCHED_POLICY=$(SCHED_$(SCHED)) -I.
 
 OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SRCS)) \
         $(patsubst %.S,$(BUILD_DIR)/%.o,$(ASM_SRCS)) \
@@ -234,7 +244,7 @@ analyze:
 
 ifeq ($(MODE),verify)
 verify: $(KERNEL)
-	$(PYTHON) tools/verify-boot.py --arch $(ARCH) --policy $(SCHED) $(if $(filter 1,$(ARM_DCACHE)),--dcache) $(if $(filter mock,$(FPGA_DEMO)),--fpga-mock) --log "$(VERIFY_LOG)" -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
+	$(PYTHON) tools/verify-boot.py --arch $(ARCH) --policy $(SCHED) $(if $(filter 1,$(ARM_DCACHE)),--dcache) $(if $(filter mock,$(FPGA_DEMO)),--fpga-mock) $(if $(filter 1,$(TRACE)),--trace) --log "$(VERIFY_LOG)" -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
 else
 verify:
 	$(MAKE) MODE=verify ARCH=$(ARCH) verify

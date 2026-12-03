@@ -17,7 +17,7 @@ struct vm_area {
 
 struct mm_struct {
     uint64_t root, entry, initial_sp, argv;
-    unsigned argc;
+    unsigned argc, fork_shared_pages;
     struct vm_area areas[MM_REGIONS];
 };
 

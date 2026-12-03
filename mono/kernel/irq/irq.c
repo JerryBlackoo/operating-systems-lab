@@ -2,6 +2,7 @@
 
 #include "arch.h"
 #include "lib/string.h"
+#include "trace/trace.h"
 
 #define IRQ_LINES 128u
 struct irq_entry { irq_handler_fn fn; void *context; };
@@ -28,6 +29,8 @@ int irq_register(unsigned line, irq_handler_fn fn, void *context)
 int irq_handle(unsigned line)
 {
     if (line >= IRQ_LINES || !handlers[line].fn) return 0;
+    uint64_t start = trace_now();
     handlers[line].fn(handlers[line].context);
+    trace_end(TRACE_IRQ, start, line);
     return 1;
 }

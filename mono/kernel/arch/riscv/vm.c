@@ -6,6 +6,7 @@
 #include "lib/string.h"
 #include "memory/memory.h"
 #include "mm/vm.h"
+#include "trace/trace.h"
 
 #define PTE_V (1UL << 0)
 #define PTE_R (1UL << 1)
@@ -20,6 +21,13 @@
 
 static uint64_t kernel_root;
 static int enabled;
+
+static void flush_tlb(void)
+{
+    uint64_t started = trace_now();
+    __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+    trace_end(TRACE_TLB, started, 1);
+}
 
 static uint64_t *pte_table(uint64_t entry)
 {
@@ -68,7 +76,7 @@ fail:
         uint64_t *entry = created[--ncreated];
         uint64_t page = (uint64_t)(uintptr_t)pte_table(*entry);
         *entry = 0;
-        __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+        flush_tlb();
         pmm_free_page(page);
     }
     return 0;
@@ -103,7 +111,7 @@ static int map_leaf(uint64_t root, uint64_t va, uint64_t pa, int perm)
     *pte = make_pte(pa, perm);
     /* 修改页表后必须刷新 TLB/PTE 缓存：缺页处理会把新 PTE 装进正在使用的页表，
      * 只写内存不执行 sfence.vma 时，硬件可能继续使用旧的无效翻译。 */
-    __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+    flush_tlb();
     return 0;
 }
 
@@ -135,7 +143,7 @@ void arch_vm_init(void)
 
     uint64_t satp = SATP_SV39 | (kernel_root >> 12);
     __asm__ volatile("csrw satp, %0" ::"r"(satp));
-    __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+    flush_tlb();
     enabled = 1;
 
     kprintf("[vm] Sv39 enabled, root=");
@@ -181,7 +189,7 @@ int arch_vm_replace_page(uint64_t pt, uint64_t va, uint64_t expected,
         return -1;
     }
     *pte = make_pte(pa, (int)perm);
-    __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+    flush_tlb();
     return 0;
 }
 
@@ -194,7 +202,7 @@ int arch_vm_set_young(uint64_t pt, uint64_t va, int young)
     int before = (*pte & PTE_A) != 0;
     if (before != young) {
         *pte = young ? (*pte | PTE_A) : (*pte & ~PTE_A);
-        __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+        flush_tlb();
     }
     return before;
 }
@@ -209,7 +217,7 @@ void arch_vm_unmap(uint64_t pagetable, uint64_t va)
     pte = walk(pagetable, va, 0);
     if (pte != 0 && (*pte & PTE_V) != 0) {
         *pte = 0;
-        __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+        flush_tlb();
     }
 }
 
@@ -256,6 +264,25 @@ int arch_vm_lookup(uint64_t pagetable, uint64_t va, uint64_t *pa, unsigned *perm
     return 0;
 }
 
+static unsigned count_tables(uint64_t root, int level)
+{
+    unsigned count = 1;
+    if (level > 0) {
+        const uint64_t *table = (const uint64_t *)(uintptr_t)root;
+        for (unsigned i = 0; i < 512; ++i) {
+            uint64_t pte = table[i];
+            if ((pte & PTE_V) && !pte_is_leaf(pte))
+                count += count_tables((uint64_t)(uintptr_t)pte_table(pte), level - 1);
+        }
+    }
+    return count;
+}
+
+unsigned arch_vm_table_pages(uint64_t pt)
+{
+    return pt ? count_tables(pt, 2) : 0;
+}
+
 static void free_table(uint64_t table, int level)
 {
     uint64_t *pt = (uint64_t *)(uintptr_t)table;
@@ -288,7 +315,7 @@ void arch_vm_switch(uint64_t pagetable)
     }
     uint64_t satp = SATP_SV39 | (pagetable >> 12);
     __asm__ volatile("csrw satp, %0" ::"r"(satp));
-    __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+    flush_tlb();
 }
 
 int arch_vm_enabled(void)

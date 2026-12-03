@@ -6,6 +6,7 @@
 #include "memory/memory.h"
 #include "mm/uaccess.h"
 #include "proc/user.h"
+#include "trace/trace.h"
 
 void vm_init(void)
 {
@@ -24,7 +25,10 @@ uint64_t vm_new(void)
 
 int vm_map(uint64_t pagetable, uint64_t va, uint64_t pa, int perm)
 {
-    return arch_vm_map(pagetable, va, pa, perm);
+    uint64_t start = trace_now();
+    int rc = arch_vm_map(pagetable, va, pa, perm);
+    trace_end(TRACE_MAP, start, rc == 0);
+    return rc;
 }
 
 int vm_replace_page(uint64_t pt, uint64_t va, uint64_t expected, uint64_t pa, unsigned perm)
@@ -66,6 +70,8 @@ void vm_free(uint64_t pagetable)
 {
     arch_vm_free(pagetable);
 }
+
+unsigned vm_table_pages(uint64_t pt) { return arch_vm_table_pages(pt); }
 
 int vm_enabled(void)
 {

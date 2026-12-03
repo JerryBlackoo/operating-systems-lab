@@ -55,6 +55,7 @@ int pmm_page_set_kind(uint64_t page_addr, enum pmm_page_kind kind);
 void pmm_free_page(uint64_t page_addr);
 void pmm_free_pages(uint64_t page_addr, uint64_t count);
 uint64_t pmm_free_page_count(void);
+void pmm_snapshot(uint64_t *free, uint64_t *longest);
 
 #ifdef MONO_VERIFY
 /* Boot-only allocation injection, called with interrupts disabled. */

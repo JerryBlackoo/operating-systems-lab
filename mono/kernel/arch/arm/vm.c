@@ -6,6 +6,7 @@
 #include "lib/string.h"
 #include "memory/memory.h"
 #include "mm/vm.h"
+#include "trace/trace.h"
 
 /* ARMv7-A 短描述符：L1 16 KiB（4096 项），L2 1 KiB（256 项）。 */
 #define L1_ENTRIES 4096
@@ -14,6 +15,14 @@
 #define L1_COARSE 0x1u
 #define L1_SECTION 0x2u
 #define L2_SMALL_PAGE 0x2u
+
+static void flush_tlb(void)
+{
+    uint64_t started = trace_now();
+    __asm__ volatile("mcr p15, 0, %0, c8, c7, 0" : : "r"(0u) : "memory");
+    __asm__ volatile("dsb\nisb" ::: "memory");
+    trace_end(TRACE_TLB, started, 1);
+}
 
 static void clean_range(const void *start, uint32_t len);
 
@@ -147,7 +156,7 @@ void arch_vm_init(void)
     sctlr |= 1u << 2;
 #endif
     __asm__ volatile("mcr p15, 0, %0, c1, c0, 0" ::"r"(sctlr));
-    __asm__ volatile("mcr p15, 0, %0, c8, c7, 0" ::"r"(0u)); /* TLBIALL */
+    flush_tlb(); /* TLBIALL */
     __asm__ volatile("dsb");
     __asm__ volatile("isb");
     enabled = 1;
@@ -206,7 +215,7 @@ int arch_vm_map(uint64_t pagetable, uint64_t va, uint64_t pa, int perm)
         l2[index] = page_desc((uint32_t)pa, user, exec, write);
         clean_range(&l2[index], sizeof(l2[index]));
     }
-    __asm__ volatile("mcr p15, 0, %0, c8, c7, 0" ::"r"(0u));
+    flush_tlb();
     __asm__ volatile("dsb");
     __asm__ volatile("isb");
     return 0;
@@ -230,7 +239,7 @@ int arch_vm_replace_page(uint64_t pt, uint64_t va, uint64_t expected,
      * use ASID 0; invalidate globally before reusing the translation. */
     *pte = 0;
     clean_range(pte, sizeof(*pte));
-    __asm__ volatile("mcr p15, 0, %0, c8, c7, 0" ::"r"(0u) : "memory");
+    flush_tlb();
     __asm__ volatile("dsb\nisb" ::: "memory");
     *pte = page_desc((uint32_t)pa, !!(perm & VM_USER),
                      !!(perm & VM_EXEC), !!(perm & VM_WRITE));
@@ -256,7 +265,7 @@ int arch_vm_set_young(uint64_t pt, uint64_t va, int young)
     if (before != young) {
         *pte = young ? (*pte | af) : (*pte & ~af);
         clean_range(pte, sizeof(*pte));
-        __asm__ volatile("mcr p15, 0, %0, c8, c7, 0" ::"r"(0u) : "memory");
+        flush_tlb();
         __asm__ volatile("dsb\nisb" ::: "memory");
     }
     return before;
@@ -277,7 +286,7 @@ void arch_vm_unmap(uint64_t pagetable, uint64_t va)
             clean_range(&l2[index], sizeof(l2[index]));
         }
     }
-    __asm__ volatile("mcr p15, 0, %0, c8, c7, 0" ::"r"(0u));
+    flush_tlb();
     __asm__ volatile("dsb");
     __asm__ volatile("isb");
 }
@@ -322,6 +331,17 @@ int arch_vm_lookup(uint64_t pagetable, uint64_t va, uint64_t *pa, unsigned *perm
     return 0;
 }
 
+unsigned arch_vm_table_pages(uint64_t pt)
+{
+    if (!pt) return 0;
+    unsigned pages = 4;
+    const uint32_t *l1 = (const uint32_t *)(uintptr_t)pt;
+    for (unsigned i = 0; i < L1_ENTRIES; ++i) {
+        pages += (l1[i] & 3u) == L1_COARSE;
+    }
+    return pages;
+}
+
 void arch_vm_free(uint64_t pagetable)
 {
     uint32_t *l1 = (uint32_t *)(uintptr_t)pagetable;
@@ -345,7 +365,7 @@ void arch_vm_switch(uint64_t pagetable)
     __asm__ volatile("mcr p15, 0, %0, c2, c0, 0" ::"r"((uint32_t)pagetable));
     __asm__ volatile("dsb");
     __asm__ volatile("isb");
-    __asm__ volatile("mcr p15, 0, %0, c8, c7, 0" ::"r"(0u));
+    flush_tlb();
     /* 等待 TLBIALL 完成，避免切换后的上下文继续使用旧地址空间的 TLB 项。 */
     __asm__ volatile("dsb");
     __asm__ volatile("isb");

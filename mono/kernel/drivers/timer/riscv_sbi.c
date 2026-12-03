@@ -15,3 +15,7 @@ void arch_timer_ack(void)
 {
     arch_timer_start();
 }
+
+
+uint64_t arch_measure_ticks(void) { return csr_read(time); }
+uint64_t arch_measure_hz(void) { return TICKS_10MS * 100ULL; }

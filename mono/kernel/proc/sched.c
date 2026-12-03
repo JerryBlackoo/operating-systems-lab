@@ -4,6 +4,7 @@
 #include "clock/clock.h"
 #include "lib/kprintf.h"
 #include "mm/vm.h"
+#include "trace/trace.h"
 
 #define TIME_SLICE_TICKS 5u
 #ifndef MONO_SCHED_POLICY
@@ -178,6 +179,7 @@ static void record_dispatch(struct proc *p)
 
 void sched(void)
 {
+    uint64_t started = trace_now();
     struct proc *prev = current;
     KASSERT(!prev->preempt_depth);
     proc_reap_detached();
@@ -206,6 +208,7 @@ void sched(void)
     if (prev != next) {
         current = next;
         vm_switch(next->pagetable);
+        trace_end(TRACE_SCHED, started, 1);
         swtch(&prev->ctx, &next->ctx);
     }
 }

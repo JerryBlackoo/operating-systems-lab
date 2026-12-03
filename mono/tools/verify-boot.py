@@ -29,8 +29,11 @@ def verify(args):
         (b"sh> ", b"cat /tmp/piped | wc\n"),
         (b"wc: 2 words", b"echo background &\n"),
         (b"job started", b"wait\n"),
-        (b"jobs: waited", None),
+        (b"jobs: waited", b"stress\n" if args.trace else None),
     ]
+    if args.trace:
+        stages.extend(((b"stress: 32 fork/wait cycles with fd cleanup and stable pages", b"trace dump\n"),
+                       (b"trace: summary complete", None)))
     required = [
         b"[mem] selftest: pages returned", b"[vm] selftest map/unmap ok",
         b"[verify] heap slab and large allocation lifecycle ok",
@@ -70,6 +73,8 @@ def verify(args):
         required.append(b"[vm] ARM data cache opt-in enabled")
     if args.fpga_mock:
         required.extend((b"[verify] FPGA GPIO mock register masking", b"[verify] user read /dev/fpga0"))
+    if args.trace:
+        required.extend((b"[verify] block benchmark", b"trace: nominal_counter_hz=", b"trace: event"))
     cursor = 0
     stage = 0
     failure = "timed out"
@@ -108,7 +113,7 @@ def verify(args):
                             proc.stdin.flush()
                 if stage == len(stages) and all(marker in transcript for marker in required):
                     for line in transcript.splitlines():
-                        if line.startswith((b"[verify] lifecycle", b"[verify] scheduler", b"[verify] semaphore", b"[verify] indexed swap")):
+                        if line.startswith((b"[verify] lifecycle", b"[verify] scheduler", b"[verify] semaphore", b"[verify] indexed swap", b"[verify] block benchmark", b"trace: ", b"stress: ")):
                             print(line.decode(errors="replace"))
                     print(f"boot_to_shell_ms={shell_ms:.3f}")
                     suite = "normal boot and shell" if args.release else "boot, PMM/VM, block IO, synchronization and shell"
@@ -138,6 +143,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", required=True, choices=("riscv", "arm"))
     parser.add_argument("--log", type=Path, required=True)
+    parser.add_argument("--trace", action="store_true")
     parser.add_argument("--fpga-mock", action="store_true")
     parser.add_argument("--dcache", action="store_true")
     parser.add_argument("--policy", default="rr")

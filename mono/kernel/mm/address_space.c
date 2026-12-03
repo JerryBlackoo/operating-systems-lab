@@ -163,6 +163,7 @@ int mm_clone(const struct proc *src, struct proc *dst)
                 return -1;
             }
             dst->heap_pages += i == MM_HEAP;
+            mm->fork_shared_pages++;
         }
     }
     KASSERT(dst->heap_pages <= USER_PAGE_LIMIT);

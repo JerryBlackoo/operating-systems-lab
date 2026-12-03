@@ -2,6 +2,7 @@
 
 #include "arch.h"
 #include "lib/string.h"
+#include "trace/trace.h"
 
 #define MAX_BLOCK_DEVICES 8
 static struct block_device *devices[MAX_BLOCK_DEVICES];
@@ -82,7 +83,11 @@ int block_submit(struct block_device *dev, struct bio_request *req)
         if (!dev->head) {
             dev->tail = 0;
         }
+        uint64_t started = trace_now();
         next->status = dev->execute(dev, next);
+        enum trace_kind kind = next->op == BLOCK_READ ? TRACE_IO_READ :
+                               next->op == BLOCK_WRITE ? TRACE_IO_WRITE : TRACE_IO_FLUSH;
+        trace_end(kind, started, next->status == 0 ? (uint64_t)next->count * BLOCK_SIZE : 0);
         next->completed = 1;
     }
     arch_intr_restore(flags);

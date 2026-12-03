@@ -38,6 +38,8 @@ enum {
     OS_SYS_SYNC  = 0x001a,
     OS_SYS_PIPE  = 0x001b,
     OS_SYS_DUP2  = 0x001c,
+    OS_SYS_TRACE = 0x001d,
+    OS_SYS_FREEPAGES = 0x001e,
     OS_SYS_VERIFY_IRQ_PREEMPTIONS = 0x7ff0,
 };
 

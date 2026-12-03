@@ -404,6 +404,41 @@ static void run_path(char *path, char *args)
     if (pid < 0 || os_waitpid(pid, 0, 0) != pid) os_puts("fork/wait: failed\n");
 }
 
+#ifdef MONO_TRACE
+static void stress_fork(void)
+{
+    /* Give detached boot fixtures time to release their resources first. */
+    (void)os_sleep(5);
+    /* Warm the user stack, output path, and in-kernel allocators first. */
+    long pid = os_fork();
+    if (pid == 0) os_exit(0);
+    if (pid < 0 || os_waitpid(pid, 0, 0) != pid) {
+        os_puts("stress: FAILED warmup\n");
+        return;
+    }
+    long before = os_syscall3(OS_SYS_FREEPAGES, 0, 0, 0);
+    for (unsigned i = 0; i < 32; ++i) {
+        pid = os_fork();
+        if (pid == 0) {
+            long fd = os_open("/motd", OS_O_RDONLY);
+            char c = 0;
+            if (fd < 3 || os_read((int)fd, &c, 1) != 1 || c != 'W') os_exit(1);
+            os_exit(0); /* fd intentionally left open: exit cleanup owns it */
+        }
+        int32_t status = -1;
+        if (pid < 0 || os_waitpid(pid, &status, 0) != pid || status != 0) {
+            os_puts("stress: FAILED child\n");
+            return;
+        }
+    }
+    if (os_syscall3(OS_SYS_FREEPAGES, 0, 0, 0) != before) {
+        os_puts("stress: FAILED page count\n");
+        return;
+    }
+    os_puts("stress: 32 fork/wait cycles with fd cleanup and stable pages\n");
+}
+#endif
+
 int main(void)
 {
     char line[128];
@@ -546,6 +581,12 @@ int main(void)
                 forget_job(pid);
             }
             os_puts("jobs: waited\n");
+#ifdef MONO_TRACE
+        } else if (os_strcmp(cmd, "trace") == 0) {
+            (void)os_syscall3(OS_SYS_TRACE, os_strcmp(arg, "dump") == 0, 0, 0);
+        } else if (os_strcmp(cmd, "stress") == 0) {
+            stress_fork();
+#endif
         } else if (os_strcmp(cmd, "sync") == 0) {
             os_puts(os_sync() == 0 ? "sync: ok\n" : "sync: failed\n");
         } else if (os_strcmp(cmd, "write") == 0) {

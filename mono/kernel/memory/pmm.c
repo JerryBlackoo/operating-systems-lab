@@ -2,6 +2,7 @@
 
 #include "arch.h"
 #include "console.h"
+#include "trace/trace.h"
 
 #define PAGE_COUNT (PHYS_MEM_SIZE / PAGE_SIZE)
 
@@ -129,6 +130,7 @@ static uint64_t alloc_page_from(uint64_t from)
 
 uint64_t pmm_alloc_page(void)
 {
+    uint64_t started = trace_now();
     uint64_t flags = arch_intr_save();
     uint64_t page = 0;
 
@@ -141,6 +143,7 @@ uint64_t pmm_alloc_page(void)
         }
     }
     arch_intr_restore(flags);
+    trace_end(TRACE_PMM, started, page ? 1 : 0);
     return page;
 }
 
@@ -173,6 +176,7 @@ static uint64_t alloc_pages_from(uint64_t from, uint64_t count)
 
 uint64_t pmm_alloc_pages(uint64_t count)
 {
+    uint64_t started = trace_now();
     uint64_t flags;
     uint64_t page;
 
@@ -189,11 +193,13 @@ uint64_t pmm_alloc_pages(uint64_t count)
         }
     }
     arch_intr_restore(flags);
+    trace_end(TRACE_PMM, started, page ? count : 0);
     return page;
 }
 
 uint64_t pmm_alloc_pages_aligned(uint64_t count, uint64_t align_pages)
 {
+    uint64_t started = trace_now();
     uint64_t flags, start, limit, remainder;
     uint64_t page = 0;
 
@@ -241,6 +247,7 @@ uint64_t pmm_alloc_pages_aligned(uint64_t count, uint64_t align_pages)
     }
 done:
     arch_intr_restore(flags);
+    trace_end(TRACE_PMM, started, page ? count : 0);
     return page;
 }
 
@@ -339,4 +346,18 @@ uint64_t pmm_free_page_count(void)
     uint64_t count = free_pages;
     arch_intr_restore(flags);
     return count;
+}
+
+
+void pmm_snapshot(uint64_t *free, uint64_t *longest)
+{
+    uint64_t flags = arch_intr_save();
+    uint64_t run = 0, high = 0;
+    for (uint64_t i = reserved_pages; i < PAGE_COUNT; ++i) {
+        if (page_used(i)) run = 0;
+        else if (++run > high) high = run;
+    }
+    *free = free_pages;
+    *longest = high;
+    arch_intr_restore(flags);
 }

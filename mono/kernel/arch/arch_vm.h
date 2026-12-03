@@ -13,6 +13,7 @@ void arch_vm_unmap(uint64_t pagetable, uint64_t va);
 int arch_vm_lookup(uint64_t pagetable, uint64_t va, uint64_t *pa, unsigned *perm);
 void arch_vm_switch(uint64_t pagetable);
 void arch_vm_free(uint64_t pagetable);
+unsigned arch_vm_table_pages(uint64_t pt);
 int arch_vm_enabled(void);
 
 #endif

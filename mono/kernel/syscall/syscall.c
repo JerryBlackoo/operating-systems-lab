@@ -15,6 +15,7 @@
 #include "proc/proc.h"
 #include "proc/user.h"
 #include "shared/abi/syscall.h"
+#include "trace/trace.h"
 
 #define COPY_CHUNK 128
 
@@ -71,7 +72,9 @@ void console_input_poll(void)
 
 static int64_t sys_fork(void)
 {
+    uint64_t started = trace_now();
     struct proc *child = proc_fork();
+    trace_end(TRACE_FORK, started, child ? child->mm->fork_shared_pages : 0);
 
     if (child == 0) {
         return OS_ENOMEM;
@@ -610,7 +613,7 @@ void proc_exit_cleanup(void)
     }
 }
 
-int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
+static int64_t dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
 {
     switch (nr) {
     case OS_SYS_NOP:
@@ -629,6 +632,13 @@ int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
         return sched_sleep(a0) == 0 ? 0 : OS_EINVAL;
     case OS_SYS_WAITPID:
         return proc_wait((int64_t)a0, a1, a2);
+#ifdef MONO_TRACE
+    case OS_SYS_TRACE:
+        trace_report(a0 != 0);
+        return 0;
+    case OS_SYS_FREEPAGES:
+        return (int64_t)pmm_free_page_count();
+#endif
     case OS_SYS_FORK:
         return sys_fork();
     case OS_SYS_EXEC:
@@ -666,4 +676,13 @@ int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
         kprintf("[syscall] bad nr=%d\n", (int)nr);
         return OS_ENOSYS;
     }
+}
+
+
+int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
+{
+    uint64_t started = trace_now();
+    int64_t rc = dispatch(nr, a0, a1, a2);
+    trace_end(TRACE_SYSCALL, started, nr);
+    return rc;
 }

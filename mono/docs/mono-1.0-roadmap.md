@@ -120,3 +120,9 @@ ARM 每次更新页表执行 cache clean 和所需 TLB/屏障；新 L1/L2 在交
 ## G29：Z7-Lite PL 软件接入与上板验收（实板待完成）
 
 ARM 实现可选 AXI GPIO 驱动、可配置 PL MMIO 和 GIC SPI 路由，以及受输出位掩码约束的 `/dev/fpga0`。默认 build 不触碰 PL。CI 另起 mock registers 镜像，经用户系统调用验证值和中断计数，并交叉构建真实 GPIO 版本。参考 [Z7-Lite FPGA GPIO 验收](z7-lite-fpga-gpio.md)。真机启动、PL 引脚与中断、SD/MMC 原生持久化及 DMA 一致性尚未走通，不能标记 G29 或 Release 1.0 完成。
+
+## G30：Trace、指标和压力回归
+
+Verify 默认采集固定 128 条内核 trace；普通镜像关闭，`TRACE=1` 可单独开启。采集只写内存，旧记录覆盖并计数；打开 Shell 输入 `trace dump` 导出聚合和末尾事件。记录 syscall（含阻塞时间）、调度选择和 VM 切换（不等于纯寄存器切换成本）、IRQ 处理（不等于外部信号到入口的延迟）、PMM 分配、映射和 TLB 刷新、fork 驻留共享页、缺页、换入换出、实际块 I/O 与缓存统计。另记录最大连续空闲页、当前页表占用和最大就绪等待。ARM 用 Global Timer，计数频率按时钟配置标作标称；QEMU 读数不能作为真实板卡频率、延迟或吞吐承诺。
+
+Verify 会跑 32 次真实 fork/wait 并让退出路径回收打开文件，检查 UI 无关的空闲页数不变。独立块基准记录各 64 KiB 顺序/置换顺序读取的原始 tick，RISC-V 跑临时 VirtIO 盘、ARM 跑 RAM 盘，结果不能跨设备直接比较。G15 的三轮 Release 启动到 Shell 测量继续保留；串口日志随矩阵保留。
