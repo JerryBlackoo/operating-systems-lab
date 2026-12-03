@@ -6,8 +6,12 @@ PYTHON ?= python3
 ARCH ?= riscv
 
 VERIFY ?= 0
+VERIFY_REV ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
 BUILD_DIR := build/$(ARCH)$(if $(filter 1,$(VERIFY)),-verify)
 KERNEL := $(BUILD_DIR)/kernel.elf
+ifeq ($(VERIFY),1)
+VERIFY_STAMP := $(BUILD_DIR)/.verify-revision
+endif
 
 # 优先使用系统的 ld.lld，其次 rust-lld，最后 rustup 工具链自带的 rust-lld
 # （系统 rustc 的 sysroot 可能不包含它）。
@@ -109,7 +113,7 @@ else
 $(error unsupported ARCH=$(ARCH); use ARCH=riscv or ARCH=arm)
 endif
 
-CFLAGS := $(ARCH_CFLAGS) $(COMMON_CFLAGS) $(if $(filter 1,$(VERIFY)),-DMONO_VERIFY=1)
+CFLAGS := $(ARCH_CFLAGS) $(COMMON_CFLAGS) $(if $(filter 1,$(VERIFY)),-DMONO_VERIFY=1 -DMONO_VERIFY_REV=\"$(VERIFY_REV)\")
 DEPFLAGS := -MMD -MP
 LDFLAGS := -nostdlib -Wl,-T,$(LDSCRIPT) -Wl,-Map,$(BUILD_DIR)/kernel.map $(LDFLAGS_EXTRA)
 
@@ -132,7 +136,15 @@ $(KERNEL): $(OBJS) $(LD_LLD) $(LDSCRIPT)
 	$(CLANG) $(CFLAGS) $(LDFLAGS) --ld-path=$(LD_LLD) -fuse-ld=lld $(OBJS) -o $@
 	@echo "built $@ (ARCH=$(ARCH))"
 
-$(BUILD_DIR)/%.o: %.c
+ifeq ($(VERIFY),1)
+.PHONY: FORCE
+$(VERIFY_STAMP): FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' "$(VERIFY_REV)" > $@.tmp
+	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
+endif
+
+$(BUILD_DIR)/%.o: %.c $(VERIFY_STAMP)
 	@mkdir -p $(dir $@)
 	$(CLANG) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
@@ -199,6 +211,7 @@ $(FS_HOST): tests/fs_host.c kernel/fs/fs.c kernel/fs/fs.h kernel/fs/bio.c kernel
 test-host: $(PMM_HOST) $(FS_HOST)
 	$(PMM_HOST)
 	$(FS_HOST)
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 
 fs-image:
 	$(PYTHON) tools/mkfs.py build/ramdisk.img

@@ -20,6 +20,8 @@ jobs:
         arch: [riscv, arm]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
       - name: Install cross-build tools and QEMU
         run: |
           sudo apt-get update
@@ -27,7 +29,25 @@ jobs:
       - name: Host PMM and filesystem regressions
         run: make -C mono ARCH=${{ matrix.arch }} test-host
       - name: Cross-build and verify QEMU boot
-        run: make -C mono -j2 ARCH=${{ matrix.arch }} verify
+        run: |
+          make -C mono -j2 ARCH=${{ matrix.arch }} all
+          make -C mono -j2 ARCH=${{ matrix.arch }} verify
+      - name: Package Z7-Lite validation image
+        if: matrix.arch == 'arm'
+        run: |
+          make -C mono ARCH=arm VERIFY=1 bin
+          cd mono/build/arm-verify
+          entry="$(llvm-readelf -h kernel.elf | awk '/Entry point address:/ {print $NF}')"
+          test "$((entry))" -eq "$((0x00100020))"
+          sha256sum kernel.bin > kernel.bin.sha256
+      - uses: actions/upload-artifact@v4
+        if: matrix.arch == 'arm'
+        with:
+          name: z7-lite-validation-image
+          path: |
+            mono/build/arm-verify/kernel.bin
+            mono/build/arm-verify/kernel.bin.sha256
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:

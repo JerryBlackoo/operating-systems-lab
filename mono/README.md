@@ -16,7 +16,7 @@ make verify                            # RISC-V QEMU：启动、自检、shell�
 make ARCH=arm verify                   # ARM Zynq QEMU 同样验收
 ```
 
-串口日志保存到 `build/<arch>/verify-boot.log`。QEMU 验收不是上板验收；详细分阶段计划见 [宏内核优化计划](docs/mono-optimization-plan.md)。
+串口日志在 `build/<arch>-verify/verify-boot.log`。`verify` 另建带故障注入和验证日志的内核，不改变默认 `make run`。参见 [分阶段计划](docs/mono-optimization-plan.md) 和 [Z7-Lite 验证镜像与串口验收](docs/z7-lite-acceptance.md)。QEMU 不能替代实板。
 
 ## 当前状态
 

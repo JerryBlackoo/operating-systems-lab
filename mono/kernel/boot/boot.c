@@ -50,6 +50,9 @@ void kmain(void)
     console_write(arch_console_info());
     console_write("\n");
     console_write("[boot] stack set up, BSS cleared\n");
+#ifdef MONO_VERIFY
+    console_write("[verify] revision=" MONO_VERIFY_REV "\n");
+#endif
 
     /* 尽早安装异常向量，启动阶段的异常也能打印原因，而不是跳到 0 地址。 */
     arch_init();
