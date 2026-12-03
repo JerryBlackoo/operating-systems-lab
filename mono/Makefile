@@ -9,6 +9,7 @@ VERIFY ?= 0
 VERIFY_REV ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
 BUILD_DIR := build/$(ARCH)$(if $(filter 1,$(VERIFY)),-verify)
 KERNEL := $(BUILD_DIR)/kernel.elf
+VERIFY_LOG ?= $(BUILD_DIR)/verify-boot.log
 ifeq ($(VERIFY),1)
 VERIFY_STAMP := $(BUILD_DIR)/.verify-revision
 endif
@@ -187,7 +188,7 @@ run: $(KERNEL)
 
 ifeq ($(VERIFY),1)
 verify: $(KERNEL)
-	$(PYTHON) tools/verify-boot.py --arch $(ARCH) --log $(BUILD_DIR)/verify-boot.log -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
+	$(PYTHON) tools/verify-boot.py --arch $(ARCH) --log "$(VERIFY_LOG)" -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
 else
 verify:
 	$(MAKE) VERIFY=1 ARCH=$(ARCH) verify

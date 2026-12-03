@@ -66,6 +66,9 @@ def verify(args):
                             proc.stdin.write(next_command)
                             proc.stdin.flush()
                 if stage == len(stages) and all(marker in transcript for marker in required):
+                    for line in transcript.splitlines():
+                        if line.startswith((b"[verify] lifecycle", b"[verify] scheduler", b"[verify] semaphore")):
+                            print(line.decode(errors="replace"))
                     print(f"PASS: {args.arch} boot, PMM/VM, block IO, synchronization and shell")
                     return 0
         print(f"FAIL: {args.arch}: {failure}; shell steps={stage}/{len(stages)}", file=sys.stderr)

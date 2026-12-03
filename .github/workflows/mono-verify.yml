@@ -31,7 +31,10 @@ jobs:
       - name: Cross-build and verify QEMU boot
         run: |
           make -C mono -j2 ARCH=${{ matrix.arch }} all
-          make -C mono -j2 ARCH=${{ matrix.arch }} verify
+          for run in 1 2 3; do
+            make -C mono -j2 ARCH=${{ matrix.arch }} VERIFY=1 \
+              VERIFY_LOG=build/${{ matrix.arch }}-verify/verify-boot-$run.log verify
+          done
       - name: Package Z7-Lite validation image
         if: matrix.arch == 'arm'
         run: |
@@ -52,5 +55,5 @@ jobs:
         if: always()
         with:
           name: mono-boot-${{ matrix.arch }}
-          path: mono/build/${{ matrix.arch }}-verify/verify-boot.log
+          path: mono/build/${{ matrix.arch }}-verify/verify-boot-*.log
           if-no-files-found: ignore
