@@ -31,6 +31,8 @@ def verify(args):
         b"[verify] heap slab and large allocation lifecycle ok",
         b"[verify] VMA guard and small user pages ok",
         b"[verify] user heap grow shrink regrow ok",
+        b"[verify] shared zero and access-bit second chance ok",
+        b"[verify] COW references and copy_to_user isolation ok",
         b"[bio] pattern rw ok", b"[sync] prodcons ok count=1000",
         b"[verify] lifecycle rollback ok exec=", b"[verify] mapping ownership and rollback ok",
         b"[verify] semaphore FIFO and handoff ok rounds=4",
@@ -39,7 +41,7 @@ def verify(args):
         b"[verify] user copy permissions and cross-page isolation ok",
         b"[verify] syscall bad pointers rejected without consuming file data",
     ]
-    if args.arch == "riscv":
+    if not args.release:
         required.extend((b"faulttest: demand paging and swap ok",
                          b"[verify] syscall copy into swapped heap ok",
                          b"[verify] indexed swap ok heap_pages=52 lookups_per_swapin=1"))

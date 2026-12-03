@@ -20,6 +20,10 @@ uint64_t vm_new(void);
 
 /* Install only into an unmapped slot; existing mappings retain ownership. */
 int vm_map(uint64_t pagetable, uint64_t va, uint64_t pa, int perm);
+/* Replace only the expected existing 4 KiB page. Page references belong to the caller. */
+int vm_replace_page(uint64_t pt, uint64_t va, uint64_t expected, uint64_t pa, unsigned perm);
+/* Return the prior accessed flag (or -1 for no mutable 4 KiB leaf). */
+int vm_set_young(uint64_t pt, uint64_t va, int young);
 void vm_unmap(uint64_t pagetable, uint64_t va);
 /* Return whether a leaf is mapped; physical address 0 is not an absence sentinel here.
  * perm reports effective user accessibility and read/write/execute permissions. */

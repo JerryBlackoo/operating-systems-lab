@@ -240,6 +240,8 @@ extern char _user_hello_start[];
 extern char _user_hello_end[];
 extern char _user_forktest_start[];
 extern char _user_forktest_end[];
+extern char _user_faulttest_start[];
+extern char _user_faulttest_end[];
 extern char _user_init_start[];
 extern char _user_init_end[];
 extern char _user_sh_start[];
@@ -254,6 +256,7 @@ struct user_image {
 static struct user_image images[] = {
     {"hello", (uint8_t *)_user_hello_start, (uint8_t *)_user_hello_end},
     {"forktest", (uint8_t *)_user_forktest_start, (uint8_t *)_user_forktest_end},
+    {"faulttest", (uint8_t *)_user_faulttest_start, (uint8_t *)_user_faulttest_end},
     {"init", (uint8_t *)_user_init_start, (uint8_t *)_user_init_end},
     {"sh", (uint8_t *)_user_sh_start, (uint8_t *)_user_sh_end},
 };
@@ -347,7 +350,7 @@ void user_fork_init(void)
 
 void user_fault_init(void)
 {
-}
+    user_create("faulttest", "faulttest");}
 
 void user_init_init(void)
 {
@@ -429,7 +432,6 @@ static unsigned used_proc_slots(void)
     return n;
 }
 
-#ifndef PLATFORM_ZYNQ
 static void swap_backing_selftest(void)
 {
     struct proc *kernel = current;
@@ -509,7 +511,6 @@ static void swap_backing_selftest(void)
     }
     kprintf("[verify] indexed swap ok heap_pages=%d lookups_per_swapin=1\n", (int)heap_pages);
 }
-#endif
 
 static void address_space_selftest(struct proc *p)
 {
@@ -525,14 +526,21 @@ static void address_space_selftest(struct proc *p)
     KASSERT(mm_find_area(p->mm, guard) == 0 &&
             copy_from_user(p->pagetable, &byte, guard, 1) != 0);
     KASSERT(mm_resize_heap(p, USER_HEAP_LIMIT + 1) != 0 && heap->end == USER_HEAP_BASE);
-#ifdef PLATFORM_ZYNQ
-    uint64_t before = pmm_free_page_count();
-    pmm_test_begin(1);
-    KASSERT(mm_resize_heap(p, USER_HEAP_BASE + 2 * PAGE_SIZE) != 0);
-    pmm_test_end();
-    KASSERT(heap->end == USER_HEAP_BASE && pmm_free_page_count() == before &&
-            !vm_lookup(p->pagetable, USER_HEAP_BASE, &pa, &flags));
-#endif
+    KASSERT(mm_resize_heap(p, USER_HEAP_BASE + 2 * PAGE_SIZE) == 0);
+    KASSERT(vm_translate(p->pagetable, USER_HEAP_BASE) == 0);
+    KASSERT(vm_handle_fault(USER_HEAP_BASE, 0, 0) &&
+            vm_handle_fault(USER_HEAP_BASE + PAGE_SIZE, 0, 0));
+    uint64_t zero = vm_translate(p->pagetable, USER_HEAP_BASE);
+    KASSERT(zero && zero == vm_translate(p->pagetable, USER_HEAP_BASE + PAGE_SIZE));
+    KASSERT(vm_set_young(p->pagetable, USER_HEAP_BASE + PAGE_SIZE, 0) == 1 &&
+            vm_handle_fault(USER_HEAP_BASE + PAGE_SIZE, 0, 0) &&
+            vm_set_young(p->pagetable, USER_HEAP_BASE + PAGE_SIZE, 1) == 1);
+    byte = 'y';
+    KASSERT(copy_to_user(p->pagetable, USER_HEAP_BASE, &byte, 1) == 0 &&
+            vm_translate(p->pagetable, USER_HEAP_BASE) != zero &&
+            *(const char *)(uintptr_t)zero == 0);
+    KASSERT(mm_resize_heap(p, USER_HEAP_BASE) == 0);
+    kprintf("[verify] shared zero and access-bit second chance ok\n");
     kprintf("[verify] VMA guard and small user pages ok\n");
 }
 
@@ -582,9 +590,28 @@ void user_lifecycle_selftest(void)
     struct proc *child = proc_fork();
     unsigned fork_attempts = pmm_test_end();
     if (child == 0 || fork_attempts == 0 || file->refs != 2 ||
-        vm_translate(child->pagetable, USER_BASE) == old_code) {
-        panic("[verify] fork did not create an independent image");
+        vm_translate(child->pagetable, USER_BASE) != old_code) {
+        panic("[verify] fork did not share the image");
     }
+    struct pmm_page_info shared;
+    KASSERT(pmm_page_query(old_code, &shared) == 0 && shared.refs == 2);
+    current = child;
+    char initial = *(const char *)(uintptr_t)old_code;
+    char changed = (char)(initial ^ 0xff);
+    pmm_test_begin(0);
+    KASSERT(copy_to_user(child->pagetable, USER_BASE, &changed, 1) != 0);
+    pmm_test_end();
+    KASSERT(vm_translate(child->pagetable, USER_BASE) == old_code &&
+            pmm_page_query(old_code, &shared) == 0 && shared.refs == 2);
+    KASSERT(copy_to_user(child->pagetable, USER_BASE, &changed, 1) == 0);
+    uint64_t new_code = vm_translate(child->pagetable, USER_BASE);
+    KASSERT(new_code != old_code && *(const char *)(uintptr_t)new_code == changed &&
+            *(const char *)(uintptr_t)old_code == initial);
+    KASSERT(pmm_page_query(old_code, &shared) == 0 && shared.refs == 1);
+    current = parent;
+    KASSERT(copy_to_user(parent->pagetable, USER_BASE, &initial, 1) == 0 &&
+            vm_translate(parent->pagetable, USER_BASE) == old_code);
+    kprintf("[verify] COW references and copy_to_user isolation ok\n");
     current = child;
     proc_exit_cleanup();
     proc_exit_cleanup();  /* Repeated cleanup must not touch the parent's resources. */
@@ -607,8 +634,6 @@ void user_lifecycle_selftest(void)
         panic("[verify] final lifecycle accounting");
     }
     kprintf("[verify] lifecycle rollback ok exec=%d fork=%d\n", (int)exec_attempts, (int)fork_attempts);
-#ifndef PLATFORM_ZYNQ
     swap_backing_selftest();
-#endif
 }
 #endif

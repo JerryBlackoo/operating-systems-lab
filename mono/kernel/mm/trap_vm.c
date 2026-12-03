@@ -8,17 +8,15 @@
 #include "proc/proc.h"
 #include "proc/user.h"
 
-#ifndef PLATFORM_ZYNQ
-
 /* One persistent slot per (process slot, heap page). Payloads never move.
  * Owner PID protects reuse of a PCB slot. Clearing the bitmap is sufficient;
  * a payload can only be read after publication through swap_save(). */
 #define HEAP_PAGES ((USER_HEAP_LIMIT - USER_HEAP_BASE) / PAGE_SIZE)
-#define SWAP_WORDS ((HEAP_PAGES + 63) / 64)
+#define SWAP_WORDS ((HEAP_PAGES + 31) / 32)
 
 struct swap_row {
     int owner_pid;
-    uint64_t valid[SWAP_WORDS];
+    uint32_t valid[SWAP_WORDS];
     uint8_t data[HEAP_PAGES][PAGE_SIZE];
 };
 
@@ -31,6 +29,14 @@ unsigned vm_swap_lookup_count(void) { return swap_lookup_count; }
 
 int page_fault_count;
 int evict_count;
+static uint64_t zero_page;
+
+void vm_fault_init(void)
+{
+    zero_page = pmm_alloc_page();
+    KASSERT(zero_page != 0);
+    memset((void *)(uintptr_t)zero_page, 0, PAGE_SIZE);
+}
 
 static int swap_page_index(uint64_t va)
 {
@@ -54,8 +60,8 @@ static uint8_t *swap_lookup(const struct proc *p, int index)
     swap_lookup_count++;
 #endif
     struct swap_row *row = swap_row_for(p);
-    uint64_t bit = 1ULL << ((unsigned)index % 64);
-    return row->owner_pid == p->pid && (row->valid[(unsigned)index / 64] & bit) != 0
+    uint32_t bit = 1u << ((unsigned)index % 32);
+    return row->owner_pid == p->pid && (row->valid[(unsigned)index / 32] & bit) != 0
         ? row->data[index] : 0;
 }
 
@@ -63,7 +69,7 @@ static void swap_drop(const struct proc *p, int index)
 {
     struct swap_row *row = swap_row_for(p);
     if (index >= 0 && row->owner_pid == p->pid) {
-        row->valid[(unsigned)index / 64] &= ~(1ULL << ((unsigned)index % 64));
+        row->valid[(unsigned)index / 32] &= ~(1u << ((unsigned)index % 32));
     }
 }
 
@@ -77,8 +83,8 @@ static int swap_save(const struct proc *p, int index, const void *data)
         memset(row->valid, 0, sizeof(row->valid));
         row->owner_pid = p->pid;
     }
-    unsigned word = (unsigned)index / 64;
-    uint64_t bit = 1ULL << ((unsigned)index % 64);
+    unsigned word = (unsigned)index / 32;
+    uint32_t bit = 1u << ((unsigned)index % 32);
     if ((row->valid[word] & bit) != 0) {
         return -1;
     }
@@ -108,7 +114,11 @@ static int evict_proc_page(struct proc *p, uint64_t start, int skip_pid,
         if (pa == 0 || (p->pid == skip_pid && va == skip_va)) {
             continue;
         }
-        if (swap_save(p, swap_page_index(va), (void *)(uintptr_t)pa) != 0) {
+        int young = vm_set_young(p->pagetable, va, 0);
+        if (young != 0) {
+            continue; /* Clock gives recently accessed pages a second chance. */
+        }
+        if (pa != zero_page && swap_save(p, swap_page_index(va), (void *)(uintptr_t)pa) != 0) {
             return 0;
         }
         vm_unmap(p->pagetable, va);
@@ -124,23 +134,24 @@ static int evict_proc_page(struct proc *p, uint64_t start, int skip_pid,
     return 0;
 }
 
-static int evict_scan(uint64_t start)
+static int evict_scan(uint64_t start, int skip_pid, uint64_t skip_va)
 {
     for (int i = 0; i < MAX_PROCS; i++) {
-        if (evict_proc_page(proc_at(i), start, -1, 0) != 0) {
+        if (evict_proc_page(proc_at(i), start, skip_pid, skip_va) != 0) {
             return 1;
         }
     }
     return 0;
 }
 
-static int evict_one(void)
+static int evict_one(uint64_t skip_va)
 {
-    if (evict_scan(evict_cursor) != 0) {
+    if (evict_scan(evict_cursor, current->pid, skip_va) != 0) {
         return 1;
     }
     evict_cursor = USER_HEAP_BASE;
-    return evict_scan(USER_HEAP_BASE);
+    return evict_scan(USER_HEAP_BASE, current->pid, skip_va) ||
+           evict_scan(USER_HEAP_BASE, current->pid, skip_va);
 }
 
 /* 常驻页上限必须由当前进程自己让出页面：全局驱逐可能换出别的进程，
@@ -154,19 +165,49 @@ static int evict_current_page(uint64_t skip_va)
         return 1;
     }
     evict_cursor = USER_HEAP_BASE;
-    return evict_proc_page(current, USER_HEAP_BASE, current->pid, skip_va);
+    return evict_proc_page(current, USER_HEAP_BASE, current->pid, skip_va) ||
+           evict_proc_page(current, USER_HEAP_BASE, current->pid, skip_va);
 }
 
-static uint64_t fault_frame(void)
+static uint64_t fault_frame(uint64_t skip_va)
 {
     uint64_t page = pmm_alloc_page();
-    if (page == 0 && evict_current_page(0) != 0) {
-        page = pmm_alloc_page();
-    }
-    if (page == 0 && evict_one() != 0) {
+    /* Evicting one shared mapping may not release the frame; bound retries. */
+    for (unsigned i = 0; !page && i < MAX_PROCS * USER_PAGE_LIMIT; ++i) {
+        if (!evict_current_page(skip_va) && !evict_one(skip_va)) {
+            break;
+        }
         page = pmm_alloc_page();
     }
     return page;
+}
+
+static int cow_write(uint64_t va, uint64_t old, unsigned perm)
+{
+    struct pmm_page_info info;
+    if (pmm_page_query(old, &info) != 0 || info.kind != PMM_PAGE_GENERAL ||
+        info.refs == 0) {
+        return 0;
+    }
+    if (old != zero_page && info.refs == 1) {
+        return vm_replace_page(current->pagetable, va, old, old, perm | VM_WRITE) == 0;
+    }
+    uint64_t page = fault_frame(va);
+    if (!page) {
+        return 0;
+    }
+    memcpy((void *)(uintptr_t)page, (const void *)(uintptr_t)old, PAGE_SIZE);
+    if (vm_replace_page(current->pagetable, va, old, page, perm | VM_WRITE) != 0) {
+        pmm_free_page(page);
+        return 0;
+    }
+    pmm_free_page(old);
+#ifndef PLATFORM_ZYNQ
+    if (perm & VM_EXEC) {
+        __asm__ volatile("fence.i" ::: "memory");
+    }
+#endif
+    return 1;
 }
 
 int vm_handle_fault(uint64_t va, int write, int exec)
@@ -178,14 +219,23 @@ int vm_handle_fault(uint64_t va, int write, int exec)
     page_fault_count++;
     current->vm_fault_count++;
     const struct vm_area *area = mm_find_area(current->mm, va);
-    if (!area || exec || (write && !(area->perm & VM_WRITE))) {
+    unsigned access = exec ? VM_EXEC : write ? VM_WRITE : VM_READ;
+    if (!area || !(area->perm & access)) {
         return 0;
     }
     va &= ~(PAGE_SIZE - 1);
     int index = swap_page_index(va);
     int is_heap = area == &current->mm->areas[MM_HEAP] && index >= 0;
-    if ((!is_heap && area != &current->mm->areas[MM_STACK]) ||
-        vm_translate(current->pagetable, va) != 0) {
+    uint64_t pa;
+    unsigned perm;
+    if (vm_lookup(current->pagetable, va, &pa, &perm)) {
+        if ((perm & (VM_USER | access)) == (VM_USER | access)) {
+            return vm_set_young(current->pagetable, va, 1) == 0;
+        }
+        return write && (perm & (VM_USER | VM_READ | VM_WRITE)) == (VM_USER | VM_READ) &&
+               cow_write(va, pa, perm);
+    }
+    if (exec || (!is_heap && area != &current->mm->areas[MM_STACK])) {
         return 0;
     }
 
@@ -195,16 +245,22 @@ int vm_handle_fault(uint64_t va, int write, int exec)
     if (is_heap && current->heap_pages >= USER_PAGE_LIMIT && evict_current_page(0) == 0) {
         return 0;
     }
-    uint64_t page = fault_frame();
+    int shared_zero = !backing && !write;
+    uint64_t page = shared_zero ? zero_page : fault_frame(0);
     if (page == 0) {
         return 0;
     }
-    if (backing != 0) {
+    if (shared_zero) {
+        if (pmm_page_get(page) != 0) {
+            return 0;
+        }
+    } else if (backing != 0) {
         memcpy((void *)(uintptr_t)page, backing, PAGE_SIZE);
     } else {
         memset((void *)(uintptr_t)page, 0, PAGE_SIZE);
     }
-    if (vm_map(current->pagetable, va, page, VM_READ | VM_WRITE | VM_USER) != 0) {
+    if (vm_map(current->pagetable, va, page,
+               (int)(area->perm & ~(shared_zero ? VM_WRITE : 0))) != 0) {
         pmm_free_page(page);
         return 0;
     }
@@ -271,42 +327,3 @@ int vm_swap_clone(const struct proc *src, uint64_t va, const struct proc *dst)
     }
     return swap_save(dst, index, data) == 0 ? 1 : -1;
 }
-
-#else
-
-int page_fault_count;
-int evict_count;
-
-int vm_handle_fault(uint64_t va, int write, int exec)
-{
-    (void)va;
-    (void)write;
-    (void)exec;
-    return 0;
-}
-
-void vm_stats_print(void)
-{
-}
-
-void vm_swap_release(const struct proc *p)
-{
-    (void)p;
-}
-
-void vm_release_range(struct proc *p, uint64_t start, uint64_t end)
-{
-    (void)p;
-    (void)start;
-    (void)end;
-}
-
-int vm_swap_clone(const struct proc *src, uint64_t va, const struct proc *dst)
-{
-    (void)src;
-    (void)va;
-    (void)dst;
-    return 0;
-}
-
-#endif

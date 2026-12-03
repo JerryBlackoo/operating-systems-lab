@@ -27,6 +27,19 @@ int vm_map(uint64_t pagetable, uint64_t va, uint64_t pa, int perm)
     return arch_vm_map(pagetable, va, pa, perm);
 }
 
+int vm_replace_page(uint64_t pt, uint64_t va, uint64_t expected, uint64_t pa, unsigned perm)
+{
+    if (!pt || ((va | expected | pa) & (PAGE_SIZE - 1)) != 0) {
+        return -1;
+    }
+    return arch_vm_replace_page(pt, va, expected, pa, perm);
+}
+
+int vm_set_young(uint64_t pt, uint64_t va, int young)
+{
+    return pt ? arch_vm_set_young(pt, va, young) : -1;
+}
+
 void vm_unmap(uint64_t pagetable, uint64_t va)
 {
     arch_vm_unmap(pagetable, va);

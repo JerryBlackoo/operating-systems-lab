@@ -167,6 +167,33 @@ int arch_vm_map(uint64_t pagetable, uint64_t va, uint64_t pa, int perm)
     return map_leaf(pagetable, va, pa, perm);
 }
 
+int arch_vm_replace_page(uint64_t pt, uint64_t va, uint64_t expected,
+                         uint64_t pa, unsigned perm)
+{
+    uint64_t *pte = walk(pt, va, 0);
+    if (!pte || (*pte & (PTE_V | PTE_U)) != (PTE_V | PTE_U) ||
+        !pte_is_leaf(*pte) || ((uint64_t)(uintptr_t)pte_table(*pte)) != expected) {
+        return -1;
+    }
+    *pte = make_pte(pa, (int)perm);
+    __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+    return 0;
+}
+
+int arch_vm_set_young(uint64_t pt, uint64_t va, int young)
+{
+    uint64_t *pte = walk(pt, va, 0);
+    if (!pte || (*pte & (PTE_V | PTE_U)) != (PTE_V | PTE_U) || !pte_is_leaf(*pte)) {
+        return -1;
+    }
+    int before = (*pte & PTE_A) != 0;
+    if (before != young) {
+        *pte = young ? (*pte | PTE_A) : (*pte & ~PTE_A);
+        __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+    }
+    return before;
+}
+
 void arch_vm_unmap(uint64_t pagetable, uint64_t va)
 {
     uint64_t *pte;

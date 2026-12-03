@@ -4,6 +4,7 @@
 #include "clock/clock.h"
 #include "console.h"
 #include "lib/kprintf.h"
+#include "mm/trap_vm.h"
 #include "proc/proc.h"
 #include "syscall/syscall.h"
 
@@ -96,6 +97,20 @@ static uint32_t read_ifar(void)
     uint32_t value;
     __asm__ volatile("mrc p15, 0, %0, c6, c0, 2" : "=r"(value));
     return value;
+}
+
+int arm_try_user_abort(uint32_t kind)
+{
+    uint32_t fsr = kind == 2 ? read_dfsr() : read_ifsr();
+    uint32_t status = (fsr & 0xf) | ((fsr >> 6) & 0x10);
+    /* Access flag (3/6), translation (5/7), and permission (13/15) are
+     * recoverable only when the owning VMA permits the attempted access. */
+    if (status != 3 && status != 6 && status != 5 && status != 7 &&
+        status != 13 && status != 15) {
+        return 0;
+    }
+    return vm_handle_fault(kind == 2 ? read_dfar() : read_ifar(),
+                           kind == 2 && (fsr & (1u << 11)), kind == 1);
 }
 
 __attribute__((noreturn)) void arm_fault(const char *name, uint32_t lr,

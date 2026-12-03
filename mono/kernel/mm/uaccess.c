@@ -20,17 +20,23 @@ static int resolve(uint64_t pt, uint64_t va, unsigned access, uint64_t *pa)
     if (pt == 0) {
         return -1;
     }
-    if (!vm_lookup(pt, va, pa, &perm)) {
-        /* Demand paging or swap applies only to the running user address space.
-         * A mapped but protected page must not go through the missing-page path. */
-        if (!current || !current->is_user || pt != current->pagetable ||
-            !vm_handle_fault(va, (access & VM_WRITE) != 0, (access & VM_EXEC) != 0) ||
+    int mapped = vm_lookup(pt, va, pa, &perm);
+    int write = (access & VM_WRITE) != 0;
+    if (!mapped || (write && (perm & (VM_USER | VM_READ | VM_WRITE)) == (VM_USER | VM_READ))) {
+        /* Only the owning process and VMA may materialize a missing page or
+         * resolve a logically writable COW mapping. Never bypass a ro VMA. */
+        if (!current || !current->mm || pt != current->pagetable ||
+            !vm_handle_fault(va, write, (access & VM_EXEC) != 0) ||
             !vm_lookup(pt, va, pa, &perm)) {
             return -1;
         }
     }
     access |= VM_USER;
-    return (perm & access) == access ? 0 : -1;
+    if ((perm & access) != access) {
+        return -1;
+    }
+    (void)vm_set_young(pt, va, 1);
+    return 0;
 }
 
 static uint64_t page_span(uint64_t va, uint64_t len)

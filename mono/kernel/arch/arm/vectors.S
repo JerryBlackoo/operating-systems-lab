@@ -27,27 +27,40 @@ undef_handler:
     mov     r3, #0
     b       arm_fault
 
-prefetch_handler:
-    sub     lr, lr, #4
-    mov     r1, lr
+/* Preserve the original r0-r3/r12 and corrected retry PC before calling C.
+ * On recovery return with the original SPSR and banked user SP/LR untouched.
+ * The shared abort stack must never be suspended by a context switch. */
+.macro abort_entry delta, kind, label
+    sub     lr, lr, #\delta
+    cpsid   i
+    push    {r0-r3, r12, lr}
     mrs     r2, spsr
     and     r3, r2, #0x1f
     cmp     r3, #0x10
-    ldr     r0, =msg_prefetch
-    beq     user_fault_entry
-    mov     r3, #1
+    bne     1f
+    mov     r0, #\kind
+    bl      arm_try_user_abort
+    cmp     r0, #0
+    popne   {r0-r3, r12, lr}
+    movsne  pc, lr
+    ldr     r0, =\label
+    ldr     r1, [sp, #20]
+    mrs     r2, spsr
+    add     sp, sp, #24
+    b       user_fault_entry
+1:
+    ldr     r0, =\label
+    ldr     r1, [sp, #20]
+    add     sp, sp, #24
+    mov     r3, #\kind
     b       arm_fault
+.endm
+
+prefetch_handler:
+    abort_entry 4, 1, msg_prefetch
 
 data_handler:
-    sub     lr, lr, #8
-    mov     r1, lr
-    mrs     r2, spsr
-    and     r3, r2, #0x1f
-    cmp     r3, #0x10
-    ldr     r0, =msg_data
-    beq     user_fault_entry
-    mov     r3, #2
-    b       arm_fault
+    abort_entry 8, 2, msg_data
 
 /* 来自 User 模式的异常：切到 SVC（SVC sp 是该进程的内核栈顶），
  * 由 C 代码回收地址空间并让出 CPU；不再返回故障指令。 */

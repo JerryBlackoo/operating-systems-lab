@@ -26,10 +26,10 @@ static uint32_t section_desc(uint32_t pa, int device, int user, int exec, int wr
     uint32_t desc = (pa & 0xfff00000u) | L1_SECTION;
     uint32_t ap;
 
-    /* 3=用户 RW，2=用户 RO（特权 RW），1=特权 RW；
+    /* AFE=1: AP[0] is the access flag. AP=3 user RW, 7 user RO, 1 privileged RW;
      * 内核只读使用 AP[1:0]=01 + AP[2]=1（0b101），0b100 是保留编码。
      * ARMv7 没有“用户只写”编码，缺少 VM_READ 时仍按可读映射。 */
-    ap = user ? (write ? 3u : 2u) : 1u;
+    ap = user ? (write ? 3u : 7u) : 1u;
     desc |= (0u << 5);          /* domain 0 */
     desc |= (ap << 10);
     if (!user && !write) {
@@ -49,7 +49,7 @@ static uint32_t section_desc(uint32_t pa, int device, int user, int exec, int wr
 static uint32_t page_desc(uint32_t pa, int user, int exec, int write)
 {
     uint32_t desc = (pa & 0xfffff000u) | L2_SMALL_PAGE;
-    uint32_t ap = user ? (write ? 3u : 2u) : 1u;
+    uint32_t ap = user ? (write ? 3u : 7u) : 1u;
 
     /* 页描述符的 AP[1:0] 在 bit[5:4]（与 section 的 bit[11:10] 不同），
      * 特权只读的 AP[2] 在 bit[9]。 */
@@ -127,7 +127,7 @@ void arch_vm_init(void)
     uint32_t sctlr;
     __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
     /* 先只开 MMU + I-cache；D-cache 的页表一致性留到后续里程碑。 */
-    sctlr &= ~(1u << 29); /* AFE=0: AP[2:0] are permissions, not access flags. */
+    sctlr |= 1u << 29; /* AFE=1: AP[0] tracks accesses for the Clock policy. */
     sctlr |= (1u << 0) | (1u << 12);
     __asm__ volatile("mcr p15, 0, %0, c1, c0, 0" ::"r"(sctlr));
     __asm__ volatile("mcr p15, 0, %0, c8, c7, 0" ::"r"(0u)); /* TLBIALL */
@@ -191,6 +191,56 @@ int arch_vm_map(uint64_t pagetable, uint64_t va, uint64_t pa, int perm)
     return 0;
 }
 
+int arch_vm_replace_page(uint64_t pt, uint64_t va, uint64_t expected,
+                         uint64_t pa, unsigned perm)
+{
+    if (va > UINT32_MAX || pa > UINT32_MAX || expected > UINT32_MAX) {
+        return -1;
+    }
+    uint32_t *l2 = l2_for((uint32_t *)(uintptr_t)pt, (uint32_t)va, 0);
+    if (!l2) {
+        return -1;
+    }
+    uint32_t *pte = &l2[((uint32_t)va >> 12) & 0xffu];
+    if ((*pte & 2u) == 0 || (*pte & 0xfffff000u) != expected) {
+        return -1;
+    }
+    /* Break before make, including permission-only changes. All user mappings
+     * use ASID 0; invalidate globally before reusing the translation. */
+    *pte = 0;
+    clean_range(pte, sizeof(*pte));
+    __asm__ volatile("mcr p15, 0, %0, c8, c7, 0" ::"r"(0u) : "memory");
+    __asm__ volatile("dsb\nisb" ::: "memory");
+    *pte = page_desc((uint32_t)pa, !!(perm & VM_USER),
+                     !!(perm & VM_EXEC), !!(perm & VM_WRITE));
+    clean_range(pte, sizeof(*pte));
+    return 0;
+}
+
+int arch_vm_set_young(uint64_t pt, uint64_t va, int young)
+{
+    if (va > UINT32_MAX) {
+        return -1;
+    }
+    uint32_t *l2 = l2_for((uint32_t *)(uintptr_t)pt, (uint32_t)va, 0);
+    if (!l2) {
+        return -1;
+    }
+    uint32_t *pte = &l2[((uint32_t)va >> 12) & 0xffu];
+    if ((*pte & 2u) == 0) {
+        return -1;
+    }
+    const uint32_t af = 1u << 4;
+    int before = (*pte & af) != 0;
+    if (before != young) {
+        *pte = young ? (*pte | af) : (*pte & ~af);
+        clean_range(pte, sizeof(*pte));
+        __asm__ volatile("mcr p15, 0, %0, c8, c7, 0" ::"r"(0u) : "memory");
+        __asm__ volatile("dsb\nisb" ::: "memory");
+    }
+    return before;
+}
+
 void arch_vm_unmap(uint64_t pagetable, uint64_t va)
 {
     uint32_t *l1 = (uint32_t *)(uintptr_t)(pagetable != 0 ? pagetable : (uint64_t)(uintptr_t)kernel_l1);
@@ -214,10 +264,8 @@ void arch_vm_unmap(uint64_t pagetable, uint64_t va)
 static unsigned descriptor_perm(uint32_t ap, int xn)
 {
     unsigned perm;
-    switch (ap) {
+    switch (ap | 1u) {
     case 1: perm = VM_READ | VM_WRITE; break; /* privileged only */
-    case 2:
-    case 6:
     case 7: perm = VM_USER | VM_READ; break;
     case 3: perm = VM_USER | VM_READ | VM_WRITE; break;
     case 5: perm = VM_READ; break; /* privileged only */

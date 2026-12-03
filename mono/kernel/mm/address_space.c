@@ -122,16 +122,29 @@ int mm_clone(const struct proc *src, struct proc *dst)
                 }
                 continue;
             }
-            if (!(perm & VM_USER) || map_private(mm->root, va, perm,
-                                                  (const void *)(uintptr_t)pa, PAGE_SIZE) != 0) {
+            if (!(perm & VM_USER) || pmm_page_get(pa) != 0) {
+                return -1;
+            }
+            if (vm_map(mm->root, va, pa, (int)(perm & ~VM_WRITE)) != 0) {
+                pmm_free_page(pa);
                 return -1;
             }
             dst->heap_pages += i == MM_HEAP;
         }
     }
-#ifndef PLATFORM_ZYNQ
     KASSERT(dst->heap_pages <= USER_PAGE_LIMIT);
-#endif
+    /* No more allocation may fail. Until here all failure paths leave parent
+     * PTEs untouched and drop just the child's mapping references. */
+    for (unsigned i = 0; i < MM_REGIONS; ++i) {
+        const struct vm_area *area = &src->mm->areas[i];
+        for (uint64_t va = area->start; va < area->end; va += PAGE_SIZE) {
+            uint64_t pa;
+            unsigned perm;
+            if (vm_lookup(src->pagetable, va, &pa, &perm) && (perm & VM_WRITE)) {
+                KASSERT(vm_replace_page(src->pagetable, va, pa, pa, perm & ~VM_WRITE) == 0);
+            }
+        }
+    }
     sync_instruction_stream();
     return 0;
 }
@@ -173,26 +186,9 @@ int mm_resize_heap(struct proc *p, uint64_t top)
     }
     struct vm_area *heap = &p->mm->areas[MM_HEAP];
     uint64_t old = heap->end;
-#ifdef PLATFORM_ZYNQ
-    /* Until ARM abort handling in G19, commit anonymous pages eagerly. On OOM
-     * erase only the pages made by this request, leaving the previous break. */
-    if (top > old) {
-        uint64_t start = round_page(old);
-        for (uint64_t va = start; va < top; va += PAGE_SIZE) {
-            if (map_private(p->pagetable, va, heap->perm, 0, 0) != 0) {
-                unmap_private(p->pagetable, start, va);
-                return -1;
-            }
-        }
-    } else if (top < old) {
-        unmap_private(p->pagetable, round_page(top), old);
-    }
-    p->heap_pages = (int)((round_page(top) - USER_HEAP_BASE) / PAGE_SIZE);
-#else
     if (top < old) {
         vm_release_range(p, top, old);
     }
-#endif
     heap->end = top;
     return 0;
 }

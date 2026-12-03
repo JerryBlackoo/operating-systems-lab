@@ -6,6 +6,7 @@
 #include "lib/kprintf.h"
 #include "memory/memory.h"
 #include "mm/vm.h"
+#include "mm/trap_vm.h"
 #include "proc/proc.h"
 #include "proc/user.h"
 
@@ -34,6 +35,7 @@ void kmain(void)
     arch_init();
     memory_init();
     vm_init();
+    vm_fault_init();
 
     bio_init();
     fs_init();
