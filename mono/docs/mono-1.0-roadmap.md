@@ -130,3 +130,5 @@ Verify 会跑 32 次真实 fork/wait 并让退出路径回收打开文件，检�
 G29 软件补充：Zynq SD0 增加 SDHCI PIO 卡初始化、容量、单扇区传输和写完成检查。提供 `ROOTDEV=sd` 持久根，用与 VirtIO 相同的临时镜像重启验收；物理 SD 接线、卡兼容、PL 和 DMA 仍需单独验证。
 
 G29 软件补充：可选 AXI DMA simple 回环设备、专用物理缓冲和 ARM cache 维护已接入。CI 验证 mock 的失效/地址隔离和真实 syscall，可交叉构建带 GPIO/DMA 的专用镜像。真实 bitstream、PL310 配置、板上互连与外设仍需要 Z7-Lite 验证。
+
+G30 补充验收：生命周期压力扩大到 128 轮；记录预定 timer 到处理的延迟（ARM 以私有定时器重装后的剩余计数估算，跨多个周期不可精确还原，不代表外部 PL IRQ）。顺序/置换 I/O 增加写入测量，只写易失 RAM 测试区，或由 QEMU harness 创建、有特定标记且启用 snapshot 的 VirtIO 临时镜像；持久根不跑破坏性写基准。首轮双架构 Release 启动到 Shell 三轮中位数约 RISC-V 70.8 ms、ARM 124.6 ms，均含模拟器与串口，不能据此比较物理 CPU。[当轮 CI](https://github.com/JerryBlackoo/operating-systems-lab/actions/runs/47042684994)

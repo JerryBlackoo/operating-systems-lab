@@ -6,12 +6,16 @@
 #include "lib/kprintf.h"
 #include "proc/proc.h"
 #include "syscall/syscall.h"
+#include "trace/trace.h"
 
 static uint64_t ticks;
 
 static void timer_irq(void *context)
 {
     (void)context;
+#ifdef MONO_TRACE
+    trace_sample(TRACE_TIMER_LAG, arch_timer_lag());
+#endif
     arch_timer_ack();
     ticks++;
     sched_tick();

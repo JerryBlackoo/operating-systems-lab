@@ -7,6 +7,10 @@
 #include "memory/memory.h"
 #include "mm/vm.h"
 #include "proc/proc.h"
+#include "lib/string.h"
+#if defined(MONO_VERIFY) && !defined(PLATFORM_ZYNQ)
+#include "block/virtio_blk.h"
+#endif
 
 #define RING_SIZE 128u
 
@@ -17,18 +21,16 @@ static struct counters total[TRACE_NKINDS];
 static uint64_t written;
 
 static const char *const labels[] = {
-    "syscall", "sched_pick_vm", "irq_service", "pmm_alloc", "vm_map",
+    "syscall", "sched_pick_vm", "irq_service", "timer_lag", "pmm_alloc", "vm_map",
     "tlb_flush", "fork", "fault", "swap_in", "swap_out", "disk_read", "disk_write", "disk_flush",
 };
 _Static_assert(sizeof(labels) / sizeof(labels[0]) == TRACE_NKINDS, "trace labels");
 
 uint64_t trace_now(void) { return arch_measure_ticks(); }
 
-void trace_end(enum trace_kind kind, uint64_t start, uint64_t value)
+static void record(enum trace_kind kind, uint64_t start, uint64_t elapsed, uint64_t value)
 {
-    uint64_t stamp = trace_now();
     uint64_t flags = arch_intr_save();
-    uint64_t elapsed = stamp - start;
     total[kind].count++;
     total[kind].total += elapsed;
     total[kind].value += value;
@@ -36,6 +38,16 @@ void trace_end(enum trace_kind kind, uint64_t start, uint64_t value)
     ring[written++ % RING_SIZE] = (struct event){start, elapsed, value, kind,
                                                  current ? (unsigned)current->pid : 0};
     arch_intr_restore(flags);
+}
+
+void trace_end(enum trace_kind kind, uint64_t start, uint64_t value)
+{
+    record(kind, start, trace_now() - start, value);
+}
+
+void trace_sample(enum trace_kind kind, uint64_t sample)
+{
+    record(kind, trace_now(), sample, 0);
 }
 
 static void field(const char *name, uint64_t value)
@@ -107,5 +119,19 @@ void trace_block_bench(void)
     field(" bytes_per_pass=", 16u * BLOCK_SIZE);
     field(" seq_read_ticks=", sequential);
     field(" random_read_ticks=", random);
+    int scratch = strcmp(disk->name, "ram0") == 0;
+#if defined(MONO_VERIFY) && !defined(PLATFORM_ZYNQ)
+    scratch |= strcmp(disk->name, "virtio0") == 0 && virtio_blk_fixture_ok();
+#endif
+    if (scratch && disk->blocks >= 32) {
+        uint64_t from = disk->blocks - 17; /* keep the last-block fixture marker */
+        start = trace_now();
+        for (unsigned i = 0; i < 16; ++i) KASSERT(block_write(disk, from + i, page) == 0);
+        uint64_t seq_write = trace_now() - start;
+        start = trace_now();
+        for (unsigned i = 0; i < 16; ++i) KASSERT(block_write(disk, from + (i * 11) % 16, page) == 0);
+        field(" seq_write_ticks=", seq_write);
+        field(" random_write_ticks=", trace_now() - start);
+    }
     console_write("\n");
 }

@@ -2,6 +2,7 @@
 
 #define TIMER_BASE 0xF8F00600UL
 #define TIMER_LOAD 0x00
+#define TIMER_COUNTER 0x04
 #define TIMER_CONTROL 0x08
 #define TIMER_ISR 0x0c
 #define TICKS_10MS 3333333u
@@ -40,3 +41,10 @@ uint64_t arch_measure_ticks(void)
 }
 
 uint64_t arch_measure_hz(void) { return TICKS_10MS * 100ULL; }
+
+
+uint64_t arch_timer_lag(void)
+{
+    uint32_t counter = mmio_read32(TIMER_BASE + TIMER_COUNTER);
+    return counter <= TICKS_10MS ? TICKS_10MS - counter : 0;
+}

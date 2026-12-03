@@ -30,6 +30,7 @@ void arch_timer_start(void);
 void arch_timer_ack(void);
 uint64_t arch_measure_ticks(void);
 uint64_t arch_measure_hz(void);
+uint64_t arch_timer_lag(void);
 void arch_mmio_barrier(void);
 void arch_sync_executable(uint64_t pa, uint64_t len);
 #ifdef PLATFORM_ZYNQ

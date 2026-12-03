@@ -417,7 +417,7 @@ static void stress_fork(void)
         return;
     }
     long before = os_syscall3(OS_SYS_FREEPAGES, 0, 0, 0);
-    for (unsigned i = 0; i < 32; ++i) {
+    for (unsigned i = 0; i < 128; ++i) {
         pid = os_fork();
         if (pid == 0) {
             long fd = os_open("/motd", OS_O_RDONLY);
@@ -435,7 +435,7 @@ static void stress_fork(void)
         os_puts("stress: FAILED page count\n");
         return;
     }
-    os_puts("stress: 32 fork/wait cycles with fd cleanup and stable pages\n");
+    os_puts("stress: 128 fork/wait cycles with fd cleanup and stable pages\n");
 }
 #endif
 

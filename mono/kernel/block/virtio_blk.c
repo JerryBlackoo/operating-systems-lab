@@ -207,18 +207,26 @@ struct block_device *virtio_blk_init(void)
 }
 
 #ifdef MONO_VERIFY
+static int fixture_ready;
+
+int virtio_blk_fixture_ok(void) { return fixture_ready; }
+
 void virtio_blk_selftest(void)
 {
     static uint8_t sent[BLOCK_SIZE], got[BLOCK_SIZE];
     struct block_device *dev = virtio_blk_init();
     KASSERT(dev && block_capacity(dev) >= 2);
     uint64_t last = block_capacity(dev) - 1;
+    static const char fixture[] = "MONO-QEMU-SCRATCH-v1";
+    KASSERT(block_read(dev, last, got) == BLOCK_OK &&
+            memcmp(got, fixture, sizeof(fixture) - 1) == 0);
+    fixture_ready = 1;
     for (unsigned i = 0; i < BLOCK_SIZE; ++i) {
         sent[i] = (uint8_t)(i * 17u + 91u);
     }
-    KASSERT(block_write(dev, last, sent) == BLOCK_OK);
+    KASSERT(block_write(dev, last - 1, sent) == BLOCK_OK);
     KASSERT(block_flush(dev) == BLOCK_OK);
-    KASSERT(block_read(dev, last, got) == BLOCK_OK && memcmp(sent, got, BLOCK_SIZE) == 0);
+    KASSERT(block_read(dev, last - 1, got) == BLOCK_OK && memcmp(sent, got, BLOCK_SIZE) == 0);
     KASSERT(block_read(dev, last + 1, got) == BLOCK_EINVAL);
     kprintf("[verify] VirtIO modern MMIO read write flush and bounds ok\n");
 }

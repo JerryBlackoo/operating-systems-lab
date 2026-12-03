@@ -32,7 +32,7 @@ def verify(args):
         (b"jobs: waited", b"stress\n" if args.trace else None),
     ]
     if args.trace:
-        stages.extend(((b"stress: 32 fork/wait cycles with fd cleanup and stable pages", b"trace dump\n"),
+        stages.extend(((b"stress: 128 fork/wait cycles with fd cleanup and stable pages", b"trace dump\n"),
                        (b"trace: summary complete", None)))
     required = [
         b"[mem] selftest: pages returned", b"[vm] selftest map/unmap ok",
@@ -163,7 +163,10 @@ def main():
         with tempfile.TemporaryDirectory(prefix="mono-virtio-") as directory:
             disk = Path(directory) / "fixture.img"
             with disk.open("wb") as f:
-                f.truncate(2 * 1024 * 1024)
+                size = 2 * 1024 * 1024
+                f.truncate(size)
+                f.seek(size - 4096)
+                f.write(b"MONO-QEMU-SCRATCH-v1")
             args.command.extend([
                 "-snapshot", "-global", "virtio-mmio.force-legacy=false",
                 "-drive", f"if=none,id=fixture,file={disk},format=raw,cache=writeback",
