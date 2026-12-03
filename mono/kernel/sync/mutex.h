@@ -5,6 +5,7 @@
 
 struct mutex {
     struct sem sem;
+    struct proc *owner;
 };
 
 void mutex_init(struct mutex *m);

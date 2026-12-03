@@ -27,6 +27,7 @@ enum {
     OS_SYS_PUTS = 0x000f,
     OS_SYS_WAITPID = 0x0010,
     OS_SYS_SLEEP   = 0x0011,
+    OS_SYS_VERIFY_IRQ_PREEMPTIONS = 0x7ff0,
 };
 
 /* 统一错误码：负值表示失败。 */

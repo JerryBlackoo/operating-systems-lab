@@ -278,11 +278,9 @@ static struct mm_struct *prepare_exec_image(struct user_image *img)
     return mm_create(img->start, (uint64_t)(img->end - img->start));
 }
 
-void arm_enter_user(struct trap_frame *tf);
-
 void forkret(void)
 {
-    arm_enter_user(current->tf);
+    arm_enter_user(current->tf, proc_kstack_top(current));
 }
 
 void arm_prepare_syscall(uint32_t pc, uint32_t spsr, uint32_t sp,
@@ -413,8 +411,7 @@ int user_exec_current(const char *name)
     current->tf->sp = USER_STACK_TOP;
     current->tf->lr = 0;
     current->tf->cpsr = 0x10;
-    __asm__ volatile("mov sp, %0" ::"r"((uint32_t)(uintptr_t)proc_kstack_top(current)));
-    arm_enter_user(current->tf);
+    arm_enter_user(current->tf, proc_kstack_top(current));
     return 0;
 }
 

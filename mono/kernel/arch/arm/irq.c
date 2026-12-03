@@ -1,9 +1,11 @@
 #include "arch/arm/irq.h"
 
 #include "arch.h"
+#include "arch/arm/trap.h"
 #include "clock/clock.h"
 #include "console.h"
 #include "lib/kprintf.h"
+#include "lib/string.h"
 #include "mm/trap_vm.h"
 #include "proc/proc.h"
 #include "syscall/syscall.h"
@@ -50,16 +52,14 @@ void gic_init(void)
     mmio_write(GICD_BASE + GICD_CTLR, 1);
 }
 
-void irq_dispatch(void *frame)
+int irq_dispatch(const struct trap_frame *frame)
 {
     uint32_t iar = mmio_read(GICC_BASE + GICC_IAR);
     uint32_t id = iar & 0x3ff;
 
-    (void)frame;
-
     if (id == IRQ_PRIVATE_TIMER) {
         clock_handle_interrupt();
-        /* ARM 不在 IRQ 里直接切栈；need_resched 由长循环的 sched_check() 消费。 */
+
     } else if (id < 1020) {
         console_write("[irq] unexpected interrupt ");
         console_write_dec(id);
@@ -69,6 +69,20 @@ void irq_dispatch(void *frame)
     if (id < 1020) {
         mmio_write(GICC_BASE + GICC_EOIR, iar);
     }
+    if (id == IRQ_PRIVATE_TIMER && (frame->cpsr & 0x1fu) == 0x10u &&
+        current && current->tf && sched_can_preempt()) {
+        memcpy(current->tf, frame, sizeof(*frame));
+        current->irq_preemptions++;
+        return 1;
+    }
+    return 0;
+}
+
+/* The vector releases the banked IRQ stack and switches to SVC first. */
+__attribute__((noreturn)) void arm_irq_resume(void)
+{
+    sched_check();
+    arm_enter_user(current->tf, proc_kstack_top(current));
 }
 
 static uint32_t read_dfsr(void)

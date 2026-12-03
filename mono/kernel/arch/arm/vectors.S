@@ -128,15 +128,32 @@ fiq_handler:
     ldr     r0, =msg_fiq
     b       arm_fault
 
-/* IRQ 使用 IRQ 模式自己的栈；C ABI 要求 8 字节对齐，
- * push 6 个寄存器正好 24 字节，栈仍保持对齐。 */
+/* Save a normalized trap_frame, plus 4 bytes to keep C's 8-byte stack
+ * alignment. The IRQ stack is banked per CPU, not per process: unwind it
+ * completely before scheduling on the owning process's SVC stack. */
 irq_handler:
     sub     lr, lr, #4
-    push    {r0-r3, r12, lr}
+    sub     sp, sp, #72
+    stmia   sp, {r0-r12}
+    add     r0, sp, #52
+    stmia   r0, {sp, lr}^
+    str     lr, [sp, #60]
+    mrs     r1, spsr
+    str     r1, [sp, #64]
     mov     r0, sp
     bl      irq_dispatch
-    pop     {r0-r3, r12, lr}
+    cmp     r0, #0
+    bne     irq_switch
+    ldr     lr, [sp, #60]
+    ldmia   sp, {r0-r12}
+    add     sp, sp, #72
     movs    pc, lr
+irq_switch:
+    add     sp, sp, #72
+    cps     #0x13
+    bl      arm_irq_resume
+1:
+    b       1b
 
     .section .rodata
 msg_undef:      .asciz "undefined instruction"

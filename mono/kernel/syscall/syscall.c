@@ -502,6 +502,10 @@ int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
         return sys_read(a0, a1, a2);
     case OS_SYS_EXIT:
         proc_terminate((int)a0);
+#ifdef MONO_VERIFY
+    case OS_SYS_VERIFY_IRQ_PREEMPTIONS:
+        return current->irq_preemptions;
+#endif
     case OS_SYS_SLEEP:
         return sched_sleep(a0) == 0 ? 0 : OS_EINVAL;
     case OS_SYS_WAITPID:

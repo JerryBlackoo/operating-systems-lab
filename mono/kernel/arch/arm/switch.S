@@ -14,7 +14,7 @@ swtch:
     ldr     lr, [r1, #36]
     bx      lr
 
-/* void arm_enter_user(struct trap_frame *tf); 不返回。
+/* void arm_enter_user(struct trap_frame *tf, void *stack_top); 不返回。
  *
  * 不能用 cps 先切到 User 再切回 SVC：ARMv7 规定 CPS 在 User 模式
  * 是 UNPREDICTABLE（QEMU 当 NOP，真实 Cortex-A9 可能 UNDEF）。
@@ -22,6 +22,7 @@ swtch:
  * 最后 movs pc, lr 完成异常返回。 */
     .globl arm_enter_user
 arm_enter_user:
+    mov     sp, r1             @ User entry always leaves a clean SVC stack
     mov     r12, r0
     ldr     r2, [r12, #64]      @ 用户 CPSR
     msr     spsr_cxsf, r2

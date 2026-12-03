@@ -65,7 +65,7 @@ COMMON_CFLAGS := -ffreestanding -fno-builtin -fno-stack-protector \
 
 COMMON_SRCS := kernel/boot/boot.c kernel/lib/string.c kernel/lib/kprintf.c \
                kernel/proc/proc.c kernel/proc/thread.c kernel/proc/sched.c kernel/proc/user.c \
-               kernel/sync/sem.c kernel/sync/mutex.c kernel/sync/banker.c \
+               kernel/sync/sem.c kernel/sync/mutex.c kernel/sync/wait.c kernel/sync/banker.c \
                kernel/syscall/syscall.c kernel/mm/vm.c kernel/mm/trap_vm.c kernel/mm/uaccess.c kernel/mm/address_space.c \
                kernel/fs/bio.c kernel/fs/fs.c kernel/fs/disk_sched.c \
                kernel/dev/device.c kernel/memory/pmm.c kernel/memory/heap.c
@@ -119,7 +119,7 @@ DEPFLAGS := -MMD -MP
 LDFLAGS := -nostdlib -Wl,-T,$(LDSCRIPT) -Wl,-Map,$(BUILD_DIR)/kernel.map $(LDFLAGS_EXTRA)
 
 USER_CFLAGS := $(USER_ARCH_CFLAGS) -ffreestanding -fno-builtin -fno-pie \
-               -fno-stack-protector -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) -I.
+               -fno-stack-protector -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) -DMONO_SCHED_POLICY=$(SCHED_$(SCHED)) -I.
 
 OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SRCS)) \
         $(patsubst %.S,$(BUILD_DIR)/%.o,$(ASM_SRCS)) \
@@ -196,7 +196,7 @@ analyze:
 
 ifeq ($(MODE),verify)
 verify: $(KERNEL)
-	$(PYTHON) tools/verify-boot.py --arch $(ARCH) --log "$(VERIFY_LOG)" -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
+	$(PYTHON) tools/verify-boot.py --arch $(ARCH) --policy $(SCHED) --log "$(VERIFY_LOG)" -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
 else
 verify:
 	$(MAKE) MODE=verify ARCH=$(ARCH) verify

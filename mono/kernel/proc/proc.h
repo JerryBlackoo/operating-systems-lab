@@ -75,7 +75,7 @@ struct proc {
     unsigned on_runq, on_sleepq;
     uint64_t sleep_until, ready_since, max_ready_wait, runtime_ticks, deadline_hint;
     unsigned dispatches, slice_left, burst_hint, burst_remaining, priority_hint;
-    unsigned mlfq_level, boost_epoch;
+    unsigned mlfq_level, boost_epoch, preempt_depth, irq_preemptions;
 };
 
 extern struct proc *current;
@@ -90,6 +90,7 @@ unsigned proc_slot_index(const struct proc *p);
 /* 启动时创建的 idle 线程；调度器在没有就绪任务时回退到它。 */
 struct proc *proc_idle(void);
 void proc_dump(void);
+void *proc_kstack_top(struct proc *p);
 #ifdef MONO_VERIFY
 void proc_pid_selftest(void);
 void sched_policy_selftest(void);
@@ -113,6 +114,7 @@ void sched_make_ready(struct proc *p);
 void yield(void);
 void sched_tick(void);
 int sched_need_resched(void);
+int sched_can_preempt(void);
 void sched_clear_need_resched(void);
 
 /* 在安全点（长循环/系统调用返回）消费时间片标志。 */

@@ -179,6 +179,7 @@ static void record_dispatch(struct proc *p)
 void sched(void)
 {
     struct proc *prev = current;
+    KASSERT(!prev->preempt_depth);
     proc_reap_detached();
     if (prev->state == PROC_RUNNING && prev != proc_idle()) {
         if (!head) {
@@ -276,6 +277,12 @@ int sched_need_resched(void)
     return need_resched;
 }
 
+int sched_can_preempt(void)
+{
+    return head && current && need_resched && !current->preempt_depth &&
+           current->state == PROC_RUNNING;
+}
+
 void sched_clear_need_resched(void)
 {
     need_resched = 0;
@@ -284,7 +291,7 @@ void sched_clear_need_resched(void)
 void sched_check(void)
 {
     uint64_t flags = arch_intr_save();
-    if (need_resched != 0) {
+    if (need_resched != 0 && current && !current->preempt_depth) {
         need_resched = 0;
         yield();
     }

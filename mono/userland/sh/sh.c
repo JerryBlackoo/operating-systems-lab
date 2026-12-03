@@ -42,6 +42,34 @@ static void check_syscall_buffers(void)
 }
 #endif
 
+#if defined(MONO_VERIFY) && defined(PLATFORM_ZYNQ) && MONO_SCHED_POLICY == 0
+static long start_cpu_worker(void)
+{
+    long pid = os_fork();
+    if (pid == 0) {
+        /* No syscall, manual yield or wait anywhere in this loop. */
+        for (volatile unsigned i = 0; i < 120000000u; ++i) {
+        }
+        long n = os_syscall3(OS_SYS_VERIFY_IRQ_PREEMPTIONS, 0, 0, 0);
+        os_exit(n > 0 ? 0 : 1);
+    }
+    return pid;
+}
+
+static void check_irq_preemption(void)
+{
+    long a = start_cpu_worker();
+    long b = start_cpu_worker();
+    int32_t sa = -1, sb = -1;
+    if (a <= 0 || b <= 0 || os_waitpid(a, &sa, 0) != a ||
+        os_waitpid(b, &sb, 0) != b || sa != 0 || sb != 0) {
+        os_puts("[verify] ARM user IRQ preemption FAILED\n");
+    } else {
+        os_puts("[verify] ARM timer preempted both CPU-bound users without syscall\n");
+    }
+}
+#endif
+
 int main(void)
 {
     char line[128];
@@ -138,6 +166,9 @@ int main(void)
                     os_puts("[verify] orphan adoption FAILED\n");
                 } else {
                     os_puts("[verify] orphan adopted and reaped by init shell\n");
+#if defined(PLATFORM_ZYNQ) && MONO_SCHED_POLICY == 0
+                    check_irq_preemption();
+#endif
                 }
 #endif
             } else {

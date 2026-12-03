@@ -38,6 +38,7 @@ def verify(args):
         b"[bio] pattern rw ok", b"[sync] prodcons ok count=1000",
         b"[verify] lifecycle rollback ok exec=", b"[verify] mapping ownership and rollback ok",
         b"[verify] semaphore FIFO and handoff ok rounds=4",
+        b"[verify] mutex condition completion rwlock ok rounds=32",
         b"[verify] scheduler policy ordering and duplicate wake ok",
         b"[verify] timer queue worker-a slept at least 3 ticks",
         b"[verify] timer queue worker-b slept at least 3 ticks",
@@ -52,6 +53,8 @@ def verify(args):
                          b"[verify] indexed swap ok heap_pages=52 lookups_per_swapin=1"))
     if args.release:
         required = [b"[boot] arch: ", b"fork_test: parent", b"fork_test: waitpid returned exit status 23"]
+    if not args.release and args.arch == "arm" and args.policy == "rr":
+        required.append(b"[verify] ARM timer preempted both CPU-bound users without syscall")
     cursor = 0
     stage = 0
     failure = "timed out"
@@ -120,6 +123,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", required=True, choices=("riscv", "arm"))
     parser.add_argument("--log", type=Path, required=True)
+    parser.add_argument("--policy", default="rr")
     parser.add_argument("--release", action="store_true", help="Smoke-test a normal boot without verification fixtures")
     parser.add_argument("--timeout", type=float, default=45)
     parser.add_argument("command", nargs=argparse.REMAINDER)
