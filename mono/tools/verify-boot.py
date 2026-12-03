@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Check the real dual-architecture kernel through QEMU serial, not timing alone."""
+import argparse
+import os
+from pathlib import Path
+import re
+import selectors
+import subprocess
+import sys
+import time
+
+
+def verify(args):
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT)
+    transcript = bytearray()
+    deadline = time.monotonic() + args.timeout
+    # Each response has evidence that's different from the typed command.
+    stages = [
+        (b"sh> ", b"help\n"),
+        (b"commands: help ps cat echo fork_test mkdir exit", b"cat /motd\n"),
+        (b"Welcome to operating-systems-lab", b"mkdir /smoke-dir\n"),
+        (b"mkdir: ok", None),
+    ]
+    required = [
+        b"[mem] selftest: pages returned", b"[vm] selftest map/unmap ok",
+        b"[bio] pattern rw ok", b"[sync] prodcons ok count=1000",
+    ]
+    if args.arch == "riscv":
+        required.append(b"faulttest: demand paging and swap ok")
+    cursor = 0
+    stage = 0
+    failure = "timed out"
+    errors = re.compile(rb"FAILED|\[sync\] order error|\[vm\] selftest: .+|mkdir: failed|cat: cannot open")
+    try:
+        with selectors.DefaultSelector() as sel:
+            sel.register(proc.stdout, selectors.EVENT_READ)
+            while time.monotonic() < deadline:
+                if not sel.select(max(0, deadline - time.monotonic())):
+                    break
+                chunk = os.read(proc.stdout.fileno(), 8192)
+                if not chunk:
+                    failure = f"QEMU exited before completing verification ({proc.wait()})"
+                    break
+                transcript.extend(chunk)
+                if len(transcript) > 1_000_000:
+                    failure = "unexpectedly large serial output"
+                    break
+                bad = errors.search(transcript)
+                if bad:
+                    failure = f"kernel failure: {bad.group().decode(errors='replace')}"
+                    break
+                if stage < len(stages):
+                    expected, next_command = stages[stage]
+                    found = transcript.find(expected, cursor)
+                    if found >= 0:
+                        cursor = found + len(expected)
+                        stage += 1
+                        if next_command:
+                            proc.stdin.write(next_command)
+                            proc.stdin.flush()
+                if stage == len(stages) and all(marker in transcript for marker in required):
+                    print(f"PASS: {args.arch} boot, PMM/VM, block IO, synchronization and shell")
+                    return 0
+        print(f"FAIL: {args.arch}: {failure}; shell steps={stage}/{len(stages)}", file=sys.stderr)
+        for marker in required:
+            if marker not in transcript:
+                print(f"missing: {marker.decode()}", file=sys.stderr)
+        return 1
+    finally:
+        args.log.parent.mkdir(parents=True, exist_ok=True)
+        args.log.write_bytes(transcript)
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        proc.stdin.close()
+        proc.stdout.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", required=True, choices=("riscv", "arm"))
+    parser.add_argument("--log", type=Path, required=True)
+    parser.add_argument("--timeout", type=float, default=45)
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    try:
+        return verify(args)
+    except OSError as exc:
+        parser.exit(1, f"FAIL: unable to run QEMU: {exc}\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

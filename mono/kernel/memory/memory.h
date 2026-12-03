@@ -32,6 +32,7 @@ uint64_t pmm_alloc_page(void);
 uint64_t pmm_alloc_pages(uint64_t count);
 /* 分配 count 个连续物理页，起始页号按 align_pages 对齐。 */
 uint64_t pmm_alloc_pages_aligned(uint64_t count, uint64_t align_pages);
+/* 忽略无效释放；批量参数无效时不释放其中任何一页。调用者仍负责页所有权。 */
 void pmm_free_page(uint64_t page_addr);
 void pmm_free_pages(uint64_t page_addr, uint64_t count);
 uint64_t pmm_free_page_count(void);

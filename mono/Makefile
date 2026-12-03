@@ -1,4 +1,8 @@
 CLANG ?= clang
+HOSTCC ?= cc
+PYTHON ?= python3
+
+.DELETE_ON_ERROR:
 ARCH ?= riscv
 
 BUILD_DIR := build/$(ARCH)
@@ -133,7 +137,7 @@ $(BUILD_DIR)/%.o: %.c
 
 $(BUILD_DIR)/%.o: %.S
 	@mkdir -p $(dir $@)
-	$(CLANG) $(CFLAGS) -c $< -o $@
+	$(CLANG) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
 # 头文件依赖：避免修改 struct/宏后只重编部分目标文件，导致结构体布局不一致。
 -include $(OBJS:.o=.d)
@@ -168,8 +172,23 @@ $(BUILD_DIR)/userland_blob.o: $(BUILD_DIR)/userland_blob.S
 run: $(KERNEL)
 	$(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
 
+verify: $(KERNEL)
+	$(PYTHON) tools/verify-boot.py --arch $(ARCH) --log $(BUILD_DIR)/verify-boot.log -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
+
+# Absolute linker symbol mirrors the production linker without allocating physical RAM.
+PMM_HOST := build/host/pmm-$(ARCH)
+PMM_HOST_BASE := $(if $(filter arm,$(ARCH)),0x00103000,0x80003000)
+$(PMM_HOST): tests/pmm_host.c kernel/memory/pmm.c kernel/memory/memory.h Makefile
+	@mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -O2 -fno-pie -no-pie -mcmodel=large -Ikernel \
+	    $(if $(filter arm,$(ARCH)),-DPLATFORM_ZYNQ=1) -Wl,--defsym,__kernel_end=$(PMM_HOST_BASE) \
+	    tests/pmm_host.c kernel/memory/pmm.c -o $@
+
+test-host: $(PMM_HOST)
+	$<
+
 fs-image:
-	python3 tools/mkfs.py build/ramdisk.img
+	$(PYTHON) tools/mkfs.py build/ramdisk.img
 
 .PHONY: fs-image
 
@@ -183,4 +202,4 @@ endif
 clean:
 	rm -rf build
 
-.PHONY: all run clean
+.PHONY: all run verify test-host clean

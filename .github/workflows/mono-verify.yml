@@ -1,0 +1,36 @@
+name: Mono kernel verification
+
+on:
+  pull_request:
+    paths:
+      - 'mono/**'
+      - '.github/workflows/mono-verify.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: mono / ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [riscv, arm]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross-build tools and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm qemu-system-misc qemu-system-arm opensbi
+      - name: Host allocator regression
+        run: make -C mono ARCH=${{ matrix.arch }} test-host
+      - name: Cross-build and verify QEMU boot
+        run: make -C mono -j2 ARCH=${{ matrix.arch }} verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mono-boot-${{ matrix.arch }}
+          path: mono/build/${{ matrix.arch }}/verify-boot.log
+          if-no-files-found: ignore

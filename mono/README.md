@@ -5,6 +5,19 @@
 按 [`docs/goals/`](docs/goals/README.md) 的 G0–G14 实现，教材对照以王道第 1–5 章、
 汤小丹《计算机操作系统》第 1–9 章为主。
 
+## 验证与维护
+
+从 `mono/` 运行：
+
+```sh
+make test-host                         # 物理分配器，RISC-V 内存布局（x86-64 宿主）
+make ARCH=arm test-host                # 同一测试，ARM 内存布局
+make verify                            # RISC-V QEMU：启动、自检、shell、文件系统
+make ARCH=arm verify                   # ARM Zynq QEMU 同样验收
+```
+
+串口日志保存到 `build/<arch>/verify-boot.log`。QEMU 验收不是上板验收；详细分阶段计划见 [宏内核优化计划](docs/mono-optimization-plan.md)。
+
 ## 当前状态
 
 已实现（两架构共用，另有说明除外）：

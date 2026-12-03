@@ -3,7 +3,6 @@
 #include "arch.h"
 #include "console.h"
 
-#define PAGE_SHIFT 12
 #define PAGE_COUNT (PHYS_MEM_SIZE / PAGE_SIZE)
 
 extern char __kernel_end[];
@@ -14,9 +13,10 @@ static struct phys_mem_range ram = {
 };
 
 /* 1 bit = 1 页，128 MiB / 4 KiB / 8 = 4 KiB 位图，放在内核 BSS 中。 */
-static uint8_t page_bitmap[PAGE_COUNT / 8];
+static uint8_t page_bitmap[(PAGE_COUNT + 7) / 8];
 static uint64_t free_pages;
 static uint64_t alloc_hint;
+static uint64_t reserved_pages;
 
 static int page_used(uint64_t index)
 {
@@ -37,23 +37,21 @@ void memory_init(void)
 {
     uint64_t kernel_end = (uintptr_t)__kernel_end;
     uint64_t reserved_bytes;
-    uint64_t reserved_pages;
 
     if (kernel_end < ram.start || kernel_end > ram.end) {
         console_write("[mem] kernel image does not fit in recorded RAM\n");
         arch_halt();
     }
 
-    for (uint64_t i = 0; i < PAGE_COUNT; i++) {
-        page_mark_free(i);
-    }
-
     /* [RAM 起点, 内核结束) 全部保留，位图本身也在内核 BSS 内。 */
     reserved_bytes = kernel_end - ram.start;
     reserved_bytes = (reserved_bytes + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
     reserved_pages = reserved_bytes / PAGE_SIZE;
-    for (uint64_t i = 0; i < reserved_pages; i++) {
-        page_mark_used(i);
+    const uint64_t full_bytes = reserved_pages / 8;
+    const unsigned tail = (unsigned)(reserved_pages % 8);
+    for (uint64_t i = 0; i < sizeof(page_bitmap); i++) {
+        page_bitmap[i] = i < full_bytes ? UINT8_MAX :
+                         i == full_bytes ? (uint8_t)((1u << tail) - 1u) : 0;
     }
 
     free_pages = PAGE_COUNT - reserved_pages;
@@ -95,12 +93,15 @@ static uint64_t alloc_page_from(uint64_t from)
 uint64_t pmm_alloc_page(void)
 {
     uint64_t flags = arch_intr_save();
-    uint64_t page = alloc_page_from(alloc_hint);
+    uint64_t page = 0;
 
     /* 对齐分配会跳过 alloc_hint 以下的空闲页；提示位扫描失败时回头补扫，
      * 避免「仍有空闲页却返回 0」。 */
-    if (page == 0 && alloc_hint != 0) {
-        page = alloc_page_from(0);
+    if (free_pages != 0) {
+        page = alloc_page_from(alloc_hint);
+        if (page == 0 && alloc_hint > reserved_pages) {
+            page = alloc_page_from(reserved_pages);
+        }
     }
     arch_intr_restore(flags);
     return page;
@@ -138,14 +139,17 @@ uint64_t pmm_alloc_pages(uint64_t count)
     uint64_t flags;
     uint64_t page;
 
-    if (count == 0) {
+    if (count == 0 || count > PAGE_COUNT) {
         return 0;
     }
     /* 位图是「读-改-写」；关中断避免在 kmain 与缺页处理之间交错修改同一字节。 */
     flags = arch_intr_save();
-    page = alloc_pages_from(alloc_hint, count);
-    if (page == 0 && alloc_hint != 0) {
-        page = alloc_pages_from(0, count);
+    page = 0;
+    if (count <= free_pages) {
+        page = alloc_pages_from(alloc_hint, count);
+        if (page == 0 && alloc_hint > reserved_pages) {
+            page = alloc_pages_from(reserved_pages, count);
+        }
     }
     arch_intr_restore(flags);
     return page;
@@ -153,19 +157,36 @@ uint64_t pmm_alloc_pages(uint64_t count)
 
 uint64_t pmm_alloc_pages_aligned(uint64_t count, uint64_t align_pages)
 {
-    uint64_t flags;
+    uint64_t flags, start, limit, remainder;
+    uint64_t page = 0;
 
-    if (count == 0 || align_pages == 0) {
+    if (count == 0 || count > PAGE_COUNT || align_pages == 0) {
         return 0;
     }
-    flags = arch_intr_save();
-    for (uint64_t start = 0; start + count <= PAGE_COUNT; start += align_pages) {
-        uint64_t i = 0;
+    if (align_pages > PAGE_COUNT) {
+        return 0;
+    }
+    if (align_pages == 1) {
+        return pmm_alloc_pages(count);
+    }
 
-        for (; i < count; i++) {
-            if (page_used(start + i)) {
-                break;
-            }
+    flags = arch_intr_save();
+    if (count > free_pages) {
+        goto done;
+    }
+    limit = PAGE_COUNT - count;
+    start = reserved_pages;
+    for (;;) {
+        uint64_t i = 0;
+        remainder = (uint32_t)start % (uint32_t)align_pages;
+        if (start > limit || (remainder != 0 && align_pages - remainder > limit - start)) {
+            break;
+        }
+        if (remainder != 0) {
+            start += align_pages - remainder;
+        }
+        while (i < count && !page_used(start + i)) {
+            i++;
         }
         if (i == count) {
             for (uint64_t j = 0; j < count; j++) {
@@ -175,50 +196,56 @@ uint64_t pmm_alloc_pages_aligned(uint64_t count, uint64_t align_pages)
             if (start + count > alloc_hint) {
                 alloc_hint = start + count;
             }
-            arch_intr_restore(flags);
-            return ram.start + start * PAGE_SIZE;
+            page = ram.start + start * PAGE_SIZE;
+            break;
         }
+        /* No interval beginning before or at this occupied page can fit. */
+        start += i + 1;
     }
+done:
     arch_intr_restore(flags);
-    return 0;
-}
-
-void pmm_free_page(uint64_t page_addr)
-{
-    uint64_t index;
-    uint64_t flags = arch_intr_save();
-
-    if (page_addr < ram.start || page_addr >= ram.end) {
-        arch_intr_restore(flags);
-        return;
-    }
-    if ((page_addr & (PAGE_SIZE - 1)) != 0) {
-        arch_intr_restore(flags);
-        return;
-    }
-
-    index = (page_addr - ram.start) / PAGE_SIZE;
-    if (!page_used(index)) {
-        arch_intr_restore(flags);
-        return;
-    }
-
-    page_mark_free(index);
-    free_pages++;
-    if (index < alloc_hint) {
-        alloc_hint = index;
-    }
-    arch_intr_restore(flags);
+    return page;
 }
 
 void pmm_free_pages(uint64_t page_addr, uint64_t count)
 {
-    for (uint64_t i = 0; i < count; i++) {
-        pmm_free_page(page_addr + i * PAGE_SIZE);
+    uint64_t index, flags;
+
+    if (count == 0 || page_addr < ram.start || page_addr >= ram.end ||
+        (page_addr & (PAGE_SIZE - 1)) != 0) {
+        return;
     }
+    index = (page_addr - ram.start) / PAGE_SIZE;
+    flags = arch_intr_save();
+    if (index < reserved_pages || count > PAGE_COUNT - index) {
+        goto done;
+    }
+    /* Reject the entire invalid range, including ranges containing a free page. */
+    for (uint64_t i = 0; i < count; i++) {
+        if (!page_used(index + i)) {
+            goto done;
+        }
+    }
+    for (uint64_t i = 0; i < count; i++) {
+        page_mark_free(index + i);
+    }
+    free_pages += count;
+    if (index < alloc_hint) {
+        alloc_hint = index;
+    }
+done:
+    arch_intr_restore(flags);
+}
+
+void pmm_free_page(uint64_t page_addr)
+{
+    pmm_free_pages(page_addr, 1);
 }
 
 uint64_t pmm_free_page_count(void)
 {
-    return free_pages;
+    uint64_t flags = arch_intr_save();
+    uint64_t count = free_pages;
+    arch_intr_restore(flags);
+    return count;
 }
