@@ -3,6 +3,7 @@
 #include "arch.h"
 #include "clock/clock.h"
 #include "console.h"
+#include "lib/kprintf.h"
 #include "proc/proc.h"
 #include "syscall/syscall.h"
 
@@ -120,8 +121,8 @@ __attribute__((noreturn)) void arm_fault(const char *name, uint32_t lr,
         console_write_hex(read_dfar());
     }
 
-    console_write("\n[exception] halting CPU\n");
-    arch_halt();
+    console_write("\n");
+    panic("ARM kernel exception");
 }
 
 /* 由 vectors.S 的 user_fault_entry 在 SVC 模式下调用：此时 SVC sp 是

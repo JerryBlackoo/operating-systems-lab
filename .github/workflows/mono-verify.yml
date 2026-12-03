@@ -1,6 +1,11 @@
 name: Mono kernel verification
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'mono/**'
+      - '.github/workflows/mono-verify.yml'
   pull_request:
     paths:
       - 'mono/**'
@@ -21,18 +26,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Install cross-build tools and QEMU
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld llvm qemu-system-misc qemu-system-arm opensbi
       - name: Host PMM and filesystem regressions
         run: make -C mono ARCH=${{ matrix.arch }} test-host
+      - name: Build Debug and check compiler warnings
+        run: make -C mono -j2 ARCH=${{ matrix.arch }} MODE=debug STRICT=1 all
+      - name: Clang static analysis
+        run: make -C mono ARCH=${{ matrix.arch }} MODE=verify STRICT=1 analyze
+      - name: Record Repeatable Release boot-to-shell baseline
+        run: |
+          make -C mono -j2 ARCH=${{ matrix.arch }} MODE=release STRICT=1 all
+          baseline="mono/build/${{ matrix.arch }}/boot-baseline.txt"
+          qemu_suffix=${{ matrix.arch }}
+          if [ "$qemu_suffix" = riscv ]; then qemu_suffix=riscv64; fi
+          "qemu-system-$qemu_suffix" --version | head -n 1 > "$baseline"
+          clang --version | head -n 1 >> "$baseline"
+          uname -sm >> "$baseline"
+          for run in 1 2 3; do
+            make -C mono ARCH=${{ matrix.arch }} MODE=release STRICT=1 \
+              VERIFY_LOG=build/${{ matrix.arch }}/release-boot-$run.log release-smoke | tee -a "$baseline"
+          done
+          awk -F= '/^boot_to_shell_ms=/ { print $2 }' "$baseline" | sort -n | awk 'NR == 2 {print "median_ms=" $1}' | tee -a "$baseline"
       - name: Cross-build and verify QEMU boot
         run: |
-          make -C mono -j2 ARCH=${{ matrix.arch }} all
           for run in 1 2 3; do
-            make -C mono -j2 ARCH=${{ matrix.arch }} VERIFY=1 \
+            make -C mono -j2 ARCH=${{ matrix.arch }} VERIFY=1 STRICT=1 \
               VERIFY_LOG=build/${{ matrix.arch }}-verify/verify-boot-$run.log verify
           done
       - name: Package Z7-Lite validation image
@@ -55,5 +77,8 @@ jobs:
         if: always()
         with:
           name: mono-boot-${{ matrix.arch }}
-          path: mono/build/${{ matrix.arch }}-verify/verify-boot-*.log
+          path: |
+            mono/build/${{ matrix.arch }}-verify/verify-boot-*.log
+            mono/build/${{ matrix.arch }}/release-boot-*.log
+            mono/build/${{ matrix.arch }}/boot-baseline.txt
           if-no-files-found: ignore

@@ -5,12 +5,26 @@ PYTHON ?= python3
 .DELETE_ON_ERROR:
 ARCH ?= riscv
 
+# VERIFY=1 remains compatible with existing board/CI commands.
 VERIFY ?= 0
+MODE ?= $(if $(filter 1,$(VERIFY)),verify,release)
+ifeq ($(filter $(MODE),release debug verify),)
+$(error unsupported MODE=$(MODE); use release, debug or verify)
+endif
+ifneq ($(words $(MODE)),1)
+$(error specify exactly one MODE)
+endif
+ifeq ($(VERIFY),1)
+ifneq ($(MODE),verify)
+$(error VERIFY=1 requires MODE=verify)
+endif
+endif
+STRICT ?= 0
 VERIFY_REV ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
-BUILD_DIR := build/$(ARCH)$(if $(filter 1,$(VERIFY)),-verify)
+BUILD_DIR := build/$(ARCH)$(if $(filter-out release,$(MODE)),-$(MODE))
 KERNEL := $(BUILD_DIR)/kernel.elf
 VERIFY_LOG ?= $(BUILD_DIR)/verify-boot.log
-ifeq ($(VERIFY),1)
+ifeq ($(MODE),verify)
 VERIFY_STAMP := $(BUILD_DIR)/.verify-revision
 endif
 
@@ -30,42 +44,36 @@ USER_PROGS := hello forktest faulttest init sh
 USER_ELFS := $(addprefix $(USER_DIR)/,$(addsuffix .elf,$(USER_PROGS)))
 USER_BINS := $(addprefix $(USER_DIR)/,$(addsuffix .bin,$(USER_PROGS)))
 
+OPT_release := -O2 -g
+OPT_debug := -Og -g3 -fno-omit-frame-pointer -DMONO_DEBUG=1
+OPT_verify := -O2 -g -DMONO_VERIFY=1 -DMONO_VERIFY_REV=\"$(VERIFY_REV)\"
+WARN_FLAGS := -Wall -Wextra $(if $(filter 1,$(STRICT)),-Werror)
 COMMON_CFLAGS := -ffreestanding -fno-builtin -fno-stack-protector \
                  -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables \
-                 -nostdlib -O2 -g -Wall -Wextra -Ikernel -I.
+                 -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) -Ikernel -I.
+
+COMMON_SRCS := kernel/boot/boot.c kernel/lib/string.c kernel/lib/kprintf.c \
+               kernel/proc/proc.c kernel/proc/thread.c kernel/proc/sched.c kernel/proc/user.c \
+               kernel/sync/sem.c kernel/sync/mutex.c kernel/sync/banker.c \
+               kernel/syscall/syscall.c kernel/mm/vm.c kernel/mm/trap_vm.c \
+               kernel/fs/bio.c kernel/fs/fs.c kernel/fs/disk_sched.c \
+               kernel/dev/device.c kernel/memory/pmm.c
+ifeq ($(MODE),verify)
+COMMON_SRCS += kernel/tests/boot_selftest.c kernel/tests/sched_demo.c kernel/tests/prodcons.c
+endif
 
 ifeq ($(ARCH),riscv)
 ARCH_CFLAGS := --target=riscv64-unknown-elf \
                -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany
 LDSCRIPT := kernel/arch/riscv/linker.ld
 LDFLAGS_EXTRA := -Wl,--no-relax
-C_SRCS := kernel/boot/boot.c \
-          kernel/lib/string.c \
-          kernel/lib/kprintf.c \
-          kernel/proc/proc.c \
-          kernel/proc/thread.c \
-          kernel/proc/sched.c \
-          kernel/proc/user.c \
-          kernel/tests/sched_demo.c \
-          kernel/tests/prodcons.c \
-          kernel/sync/sem.c \
-          kernel/sync/mutex.c \
-          kernel/sync/banker.c \
-          kernel/syscall/syscall.c \
-          kernel/mm/vm.c \
-          kernel/mm/trap_vm.c \
-          kernel/fs/bio.c \
-          kernel/fs/fs.c \
-          kernel/fs/disk_sched.c \
-          kernel/dev/device.c \
-          kernel/arch/riscv/vm.c \
+ARCH_SRCS := kernel/arch/riscv/vm.c \
           kernel/arch/riscv/platform.c \
           kernel/arch/riscv/uart.c \
           kernel/arch/riscv/sbi.c \
           kernel/interrupt/trap.c \
           kernel/exception/exception.c \
-          kernel/clock/clock.c \
-          kernel/memory/pmm.c
+          kernel/clock/clock.c
 ASM_SRCS := kernel/arch/riscv/boot.S kernel/arch/riscv/trap.S kernel/arch/riscv/switch.S
 USER_ARCH_CFLAGS := --target=riscv64-unknown-elf \
                     -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany
@@ -77,32 +85,12 @@ ARCH_CFLAGS := --target=arm-none-eabi -mcpu=cortex-a9 -march=armv7-a -marm \
                -mfloat-abi=soft -fno-vectorize -fno-slp-vectorize -DPLATFORM_ZYNQ=1
 LDSCRIPT := kernel/arch/arm/linker.ld
 LDFLAGS_EXTRA :=
-C_SRCS := kernel/boot/boot.c \
-          kernel/lib/string.c \
-          kernel/lib/kprintf.c \
-          kernel/proc/proc.c \
-          kernel/proc/thread.c \
-          kernel/proc/sched.c \
-          kernel/proc/user.c \
-          kernel/tests/sched_demo.c \
-          kernel/tests/prodcons.c \
-          kernel/sync/sem.c \
-          kernel/sync/mutex.c \
-          kernel/sync/banker.c \
-          kernel/syscall/syscall.c \
-          kernel/mm/vm.c \
-          kernel/mm/trap_vm.c \
-          kernel/fs/bio.c \
-          kernel/fs/fs.c \
-          kernel/fs/disk_sched.c \
-          kernel/dev/device.c \
-          kernel/arch/arm/vm.c \
+ARCH_SRCS := kernel/arch/arm/vm.c \
           kernel/arch/arm/platform.c \
           kernel/arch/arm/uart.c \
           kernel/arch/arm/clock.c \
           kernel/arch/arm/irq.c \
-          kernel/arch/arm/libgcc.c \
-          kernel/memory/pmm.c
+          kernel/arch/arm/libgcc.c
 ASM_SRCS := kernel/arch/arm/boot.S kernel/arch/arm/vectors.S kernel/arch/arm/switch.S \
             kernel/arch/arm/eabi.S
 USER_ARCH_CFLAGS := --target=arm-none-eabi -mcpu=cortex-a9 -march=armv7-a -marm \
@@ -114,12 +102,13 @@ else
 $(error unsupported ARCH=$(ARCH); use ARCH=riscv or ARCH=arm)
 endif
 
-CFLAGS := $(ARCH_CFLAGS) $(COMMON_CFLAGS) $(if $(filter 1,$(VERIFY)),-DMONO_VERIFY=1 -DMONO_VERIFY_REV=\"$(VERIFY_REV)\")
+C_SRCS := $(COMMON_SRCS) $(ARCH_SRCS)
+CFLAGS := $(ARCH_CFLAGS) $(COMMON_CFLAGS)
 DEPFLAGS := -MMD -MP
 LDFLAGS := -nostdlib -Wl,-T,$(LDSCRIPT) -Wl,-Map,$(BUILD_DIR)/kernel.map $(LDFLAGS_EXTRA)
 
 USER_CFLAGS := $(USER_ARCH_CFLAGS) -ffreestanding -fno-builtin -fno-pie \
-               -fno-stack-protector -nostdlib -O2 -g -Wall -Wextra -I.
+               -fno-stack-protector -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) -I.
 
 OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SRCS)) \
         $(patsubst %.S,$(BUILD_DIR)/%.o,$(ASM_SRCS)) \
@@ -137,7 +126,7 @@ $(KERNEL): $(OBJS) $(LD_LLD) $(LDSCRIPT)
 	$(CLANG) $(CFLAGS) $(LDFLAGS) --ld-path=$(LD_LLD) -fuse-ld=lld $(OBJS) -o $@
 	@echo "built $@ (ARCH=$(ARCH))"
 
-ifeq ($(VERIFY),1)
+ifeq ($(MODE),verify)
 .PHONY: FORCE
 $(VERIFY_STAMP): FORCE
 	@mkdir -p $(dir $@)
@@ -145,11 +134,11 @@ $(VERIFY_STAMP): FORCE
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 endif
 
-$(BUILD_DIR)/%.o: %.c $(VERIFY_STAMP)
+$(BUILD_DIR)/%.o: %.c $(VERIFY_STAMP) Makefile
 	@mkdir -p $(dir $@)
 	$(CLANG) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/%.o: %.S
+$(BUILD_DIR)/%.o: %.S Makefile
 	@mkdir -p $(dir $@)
 	$(CLANG) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
@@ -158,7 +147,7 @@ $(BUILD_DIR)/%.o: %.S
 
 define USER_PROG_RULES
 $(USER_DIR)/$(1).elf: $(USER_START) userland/lib.c userland/lib.h \
-                      shared/abi/syscall.h userland/$(1)/$(1).c userland/link.ld $(LD_LLD)
+                      shared/abi/syscall.h userland/$(1)/$(1).c userland/link.ld $(LD_LLD) Makefile
 	@mkdir -p $$(dir $$@)
 	$(CLANG) $(USER_CFLAGS) -Wl,-T,userland/link.ld $(LDFLAGS_EXTRA) \
 	    --ld-path=$(LD_LLD) -fuse-ld=lld $(USER_START) userland/lib.c \
@@ -186,12 +175,20 @@ $(BUILD_DIR)/userland_blob.o: $(BUILD_DIR)/userland_blob.S
 run: $(KERNEL)
 	$(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
 
-ifeq ($(VERIFY),1)
+release-smoke: $(KERNEL)
+	$(PYTHON) tools/verify-boot.py --release --arch $(ARCH) --log "$(VERIFY_LOG)" -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
+
+analyze:
+	@set -e; for src in $(C_SRCS); do \
+	    $(CLANG) $(CFLAGS) --analyze -Xanalyzer -analyzer-output=text "$$src"; \
+	done
+
+ifeq ($(MODE),verify)
 verify: $(KERNEL)
 	$(PYTHON) tools/verify-boot.py --arch $(ARCH) --log "$(VERIFY_LOG)" -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
 else
 verify:
-	$(MAKE) VERIFY=1 ARCH=$(ARCH) verify
+	$(MAKE) MODE=verify ARCH=$(ARCH) verify
 endif
 
 # Absolute linker symbol mirrors the production linker without allocating physical RAM.
@@ -229,4 +226,4 @@ endif
 clean:
 	rm -rf build
 
-.PHONY: all run verify test-host clean
+.PHONY: all run verify release-smoke analyze test-host clean

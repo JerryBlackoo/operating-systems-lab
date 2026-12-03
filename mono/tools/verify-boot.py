@@ -12,6 +12,8 @@ import time
 
 def verify(args):
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    started = time.monotonic()
+    shell_ms = None
     proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT)
     transcript = bytearray()
@@ -35,6 +37,8 @@ def verify(args):
     if args.arch == "riscv":
         required.extend((b"faulttest: demand paging and swap ok",
                          b"[verify] indexed swap ok heap_pages=52 lookups_per_swapin=1"))
+    if args.release:
+        required = [b"[boot] arch: ", b"fork_test: parent"]
     cursor = 0
     stage = 0
     failure = "timed out"
@@ -57,10 +61,15 @@ def verify(args):
                 if bad:
                     failure = f"kernel failure: {bad.group().decode(errors='replace')}"
                     break
+                if args.release and b"[verify]" in transcript:
+                    failure = "verify-only log in release image"
+                    break
                 if stage < len(stages):
                     expected, next_command = stages[stage]
                     found = transcript.find(expected, cursor)
                     if found >= 0:
+                        if stage == 0:
+                            shell_ms = (time.monotonic() - started) * 1000
                         cursor = found + len(expected)
                         stage += 1
                         if next_command:
@@ -70,7 +79,9 @@ def verify(args):
                     for line in transcript.splitlines():
                         if line.startswith((b"[verify] lifecycle", b"[verify] scheduler", b"[verify] semaphore", b"[verify] indexed swap")):
                             print(line.decode(errors="replace"))
-                    print(f"PASS: {args.arch} boot, PMM/VM, block IO, synchronization and shell")
+                    print(f"boot_to_shell_ms={shell_ms:.3f}")
+                    suite = "normal boot and shell" if args.release else "boot, PMM/VM, block IO, synchronization and shell"
+                    print(f"PASS: {args.arch} {suite}")
                     return 0
         print(f"FAIL: {args.arch}: {failure}; shell steps={stage}/{len(stages)}", file=sys.stderr)
         for marker in required:
@@ -95,6 +106,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", required=True, choices=("riscv", "arm"))
     parser.add_argument("--log", type=Path, required=True)
+    parser.add_argument("--release", action="store_true", help="Smoke-test a normal boot without verification fixtures")
     parser.add_argument("--timeout", type=float, default=45)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()

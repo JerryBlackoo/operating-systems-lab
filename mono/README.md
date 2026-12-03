@@ -18,6 +18,9 @@ make ARCH=arm verify                   # ARM Zynq QEMU 同样验收
 
 串口日志默认在 `build/<arch>-verify/verify-boot.log`；CI 为每架构保留三次独立的启动日志。`verify` 另建带故障注入和验证日志的内核，不改变默认 `make run`。参见 [分阶段计划](docs/mono-optimization-plan.md) 和 [Z7-Lite 验证镜像与串口验收](docs/z7-lite-acceptance.md)。QEMU 不能替代实板。
 
+工程模式：默认 `MODE=release`（正常启动，不跑自检）；`MODE=debug`（调试符号与帧指针）；`MODE=verify`（故障注入、自检、独立镜像）。`VERIFY=1` 仍兼容。参见 [G15–G30 新路线](docs/mono-1.0-roadmap.md)。
+
+
 ## 当前状态
 
 已实现（两架构共用，另有说明除外）：
