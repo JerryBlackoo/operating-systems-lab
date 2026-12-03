@@ -1,4 +1,5 @@
 #include "mm/trap_vm.h"
+#include "mm/address_space.h"
 
 #include "lib/kprintf.h"
 #include "lib/string.h"
@@ -91,13 +92,13 @@ static int evict_proc_page(struct proc *p, uint64_t start, int skip_pid,
 {
     uint64_t heap_end;
 
-    if (p == 0 || p->is_user == 0 || p->heap_top <= USER_HEAP_BASE) {
+    if (p == 0 || p->mm == 0 || p->mm->areas[MM_HEAP].end <= USER_HEAP_BASE) {
         return 0;
     }
-    if (p->state == PROC_UNUSED || p->state == PROC_ZOMBIE) {
+    if (p->state == PROC_UNUSED || p->state == PROC_NEW || p->state == PROC_ZOMBIE) {
         return 0;
     }
-    heap_end = p->heap_top;
+    heap_end = p->mm->areas[MM_HEAP].end;
     if (heap_end > USER_STACK_TOP - PAGE_SIZE) {
         heap_end = USER_STACK_TOP - PAGE_SIZE;
     }
@@ -170,17 +171,20 @@ static uint64_t fault_frame(void)
 
 int vm_handle_fault(uint64_t va, int write, int exec)
 {
-    (void)write;
-    if (current == 0 || current->is_user == 0) {
+    if (current == 0 || current->mm == 0) {
         return 0;
     }
 
     page_fault_count++;
     current->vm_fault_count++;
+    const struct vm_area *area = mm_find_area(current->mm, va);
+    if (!area || exec || (write && !(area->perm & VM_WRITE))) {
+        return 0;
+    }
     va &= ~(PAGE_SIZE - 1);
     int index = swap_page_index(va);
-    int is_heap = index >= 0 && va < current->heap_top;
-    if (exec != 0 || (!is_heap && va != USER_STACK_TOP - PAGE_SIZE) ||
+    int is_heap = area == &current->mm->areas[MM_HEAP] && index >= 0;
+    if ((!is_heap && area != &current->mm->areas[MM_STACK]) ||
         vm_translate(current->pagetable, va) != 0) {
         return 0;
     }
@@ -229,9 +233,9 @@ void vm_swap_release(const struct proc *p)
     }
 }
 
-void vm_release_range(uint64_t pagetable, uint64_t start, uint64_t end)
+void vm_release_range(struct proc *p, uint64_t start, uint64_t end)
 {
-    struct proc *p = current;
+    uint64_t pagetable = p->pagetable;
 
     if (start < USER_HEAP_BASE) {
         start = USER_HEAP_BASE;
@@ -290,9 +294,9 @@ void vm_swap_release(const struct proc *p)
     (void)p;
 }
 
-void vm_release_range(uint64_t pagetable, uint64_t start, uint64_t end)
+void vm_release_range(struct proc *p, uint64_t start, uint64_t end)
 {
-    (void)pagetable;
+    (void)p;
     (void)start;
     (void)end;
 }

@@ -6,6 +6,8 @@
 #include "lib/string.h"
 #include "memory/memory.h"
 #include "mm/trap_vm.h"
+#include "mm/address_space.h"
+#include "mm/uaccess.h"
 #include "mm/vm.h"
 #include "proc/proc.h"
 #include "shared/abi/syscall.h"
@@ -36,7 +38,8 @@ static void proc_fd_copy(struct proc *child, struct proc *parent)
 static void discard_child(struct proc *child)
 {
     vm_swap_release(child);
-    uvm_destroy(child->pagetable, child->heap_top);
+    mm_destroy(child->mm);
+    mm_switch_proc(child, 0);
     proc_free(child);
 }
 
@@ -81,70 +84,9 @@ static struct user_image *find_image(const char *name)
     return 0;
 }
 
-/* RISC-V 写入指令页后必须执行 fence.i；否则真实硬件可能继续执行
- * I-cache 中的旧指令（exec/fork 复用物理页时尤其危险）。ARM 侧对应
- * 的同步在 arm_enter_user 的 ICIALLU。 */
-static void user_fence_i(void)
+static struct mm_struct *prepare_exec_image(struct user_image *img)
 {
-    __asm__ volatile("fence.i" ::: "memory");
-}
-
-static int map_range(uint64_t pagetable, uint64_t va, const void *src, uint64_t len, int perm)
-{
-    const uint8_t *bytes = (const uint8_t *)src;
-    uint64_t done = 0;
-
-    while (done < len) {
-        uint64_t page = pmm_alloc_page();
-        uint64_t n = len - done;
-        uint64_t va_page = (va + done) & ~(PAGE_SIZE - 1);
-        uint64_t page_off = (va + done) & (PAGE_SIZE - 1);
-
-        if (page == 0) {
-            return -1;
-        }
-        memset((void *)(uintptr_t)page, 0, PAGE_SIZE);
-        if (n > PAGE_SIZE - page_off) {
-            n = PAGE_SIZE - page_off;
-        }
-        if (src != 0) {
-            memcpy((void *)(uintptr_t)page + page_off, bytes + done, n);
-        }
-        if (vm_map(pagetable, va_page, page, perm) != 0) {
-            pmm_free_page(page);
-            return -1;
-        }
-        done += n;
-    }
-    user_fence_i();
-    return 0;
-}
-
-static int map_image(uint64_t pagetable, struct user_image *img)
-{
-    uint64_t size = (uint64_t)(img->end - img->start);
-    uint64_t stack;
-
-    if (size > USER_HEAP_BASE - USER_BASE) {
-        return -1;
-    }
-    if (map_range(pagetable, USER_BASE, img->start, size,
-                  VM_READ | VM_WRITE | VM_EXEC | VM_USER) != 0) {
-        return -1;
-    }
-
-    stack = pmm_alloc_page();
-    if (stack == 0) {
-        return -1;
-    }
-    memset((void *)(uintptr_t)stack, 0, PAGE_SIZE);
-    if (vm_map(pagetable, USER_STACK_TOP - PAGE_SIZE, stack,
-               VM_READ | VM_WRITE | VM_USER) != 0) {
-        pmm_free_page(stack);
-        return -1;
-    }
-
-    return 0;
+    return mm_create(img->start, (uint64_t)(img->end - img->start));
 }
 
 static void build_initial_frame(struct proc *p)
@@ -178,14 +120,13 @@ static struct proc *user_create(const char *name, const char *image)
     }
     strncpy(p->name, name, sizeof(p->name) - 1);
     p->is_user = 1;
-    p->pagetable = vm_new();
-    p->heap_top = USER_HEAP_BASE;
-    if (p->pagetable == 0 || map_image(p->pagetable, img) != 0) {
+    struct mm_struct *mm = prepare_exec_image(img);
+    if (!mm) {
         kprintf("[user] cannot load %s\n", name);
-        uvm_destroy(p->pagetable, USER_HEAP_BASE);
         proc_free(p);
         return 0;
     }
+    mm_switch_proc(p, mm);
     build_initial_frame(p);
     kprintf("[user] %s pid=%d code=%d bytes at 0x40000000 pt=",
             name, p->pid, (int)(img->end - img->start));
@@ -219,73 +160,6 @@ void user_init_init(void)
     user_create("init", "init");
 }
 
-void uvm_destroy(uint64_t pagetable, uint64_t heap_top)
-{
-    if (pagetable == 0 || pagetable == vm_kernel_pagetable()) {
-        return;
-    }
-    for (uint64_t va = USER_BASE; va < heap_top; va += PAGE_SIZE) {
-        uint64_t pa = vm_translate(pagetable, va);
-        if (pa != 0) {
-            vm_unmap(pagetable, va);
-            pmm_free_page(pa);
-        }
-    }
-    for (uint64_t va = USER_STACK_TOP - PAGE_SIZE; va < USER_STACK_TOP; va += PAGE_SIZE) {
-        uint64_t pa = vm_translate(pagetable, va);
-        if (pa != 0) {
-            vm_unmap(pagetable, va);
-            pmm_free_page(pa);
-        }
-    }
-    vm_free(pagetable);
-}
-
-static int copy_user_range(uint64_t src_pt, uint64_t dst_pt, uint64_t start,
-                           uint64_t end, int perm, const struct proc *source, const struct proc *target)
-{
-    for (uint64_t va = start; va < end; va += PAGE_SIZE) {
-        uint64_t src = vm_translate(src_pt, va);
-        uint64_t page;
-
-        if (src == 0) {
-            int cloned = vm_swap_clone(source, va, target);
-
-            if (cloned < 0) {
-                /* A conflicting backing slot must not discard the parent copy. */
-                return -1;
-            }
-            /* cloned > 0：子进程也持有换出副本；0：父进程从未访问过该页。
-             * 两种情况都不分配常驻页，因此不会突破 USER_PAGE_LIMIT。 */
-            continue;
-        }
-        page = pmm_alloc_page();
-        if (page == 0) {
-            return -1;
-        }
-        memcpy((void *)(uintptr_t)page, (void *)(uintptr_t)src, PAGE_SIZE);
-        if (vm_map(dst_pt, va, page, perm) != 0) {
-            pmm_free_page(page);
-            return -1;
-        }
-    }
-    /* 复制用户代码页后同步取指流，避免子进程执行到旧 I-cache 行。 */
-    user_fence_i();
-    return 0;
-}
-
-static int count_mapped_pages(uint64_t pagetable, uint64_t start, uint64_t end)
-{
-    int count = 0;
-
-    for (uint64_t va = start; va < end; va += PAGE_SIZE) {
-        if (vm_translate(pagetable, va) != 0) {
-            count++;
-        }
-    }
-    return count;
-}
-
 struct proc *proc_fork(void)
 {
     struct proc *parent = current;
@@ -298,24 +172,7 @@ struct proc *proc_fork(void)
     strncpy(child->name, "child", sizeof(child->name) - 1);
     child->is_user = 1;
     child->parent = parent;
-    child->pagetable = vm_new();
-    child->heap_top = parent->heap_top;
-    if (child->pagetable == 0) {
-        proc_free(child);
-        return 0;
-    }
-
-    /* 代码段可执行；堆和栈保持 request-paging 时的读写权限，不能因为
-     * fork 复制就额外获得执行权限。 */
-    if (copy_user_range(parent->pagetable, child->pagetable, USER_BASE, USER_HEAP_BASE,
-                        VM_READ | VM_WRITE | VM_EXEC | VM_USER,
-                        parent, child) != 0 ||
-        copy_user_range(parent->pagetable, child->pagetable, USER_HEAP_BASE, parent->heap_top,
-                        VM_READ | VM_WRITE | VM_USER,
-                        parent, child) != 0 ||
-        copy_user_range(parent->pagetable, child->pagetable, USER_STACK_TOP - PAGE_SIZE,
-                        USER_STACK_TOP, VM_READ | VM_WRITE | VM_USER,
-                        parent, child) != 0) {
+    if (mm_clone(parent, child) != 0) {
         discard_child(child);
         return 0;
     }
@@ -323,19 +180,12 @@ struct proc *proc_fork(void)
     child->tf = (struct trap_frame *)((uint8_t *)proc_kstack_top(child) - TRAP_FRAME_SIZE);
     memcpy(child->tf, parent->tf, TRAP_FRAME_SIZE);
     child->tf->x[10] = 0;
-    /* 换出页以独立 swap 副本交给子进程，只有父进程的常驻页被复制成
-     * 子进程常驻页；正常情况下计数不会超过 USER_PAGE_LIMIT，这里保留
-     * 防御性检查，避免未来改动重新引入 fork 绕过上限的问题。 */
-    child->heap_pages = count_mapped_pages(child->pagetable, USER_HEAP_BASE, child->heap_top);
-    if (child->heap_pages > USER_PAGE_LIMIT) {
-        discard_child(child);
-        return 0;
-    }
     child->ctx.ra = (uint64_t)(uintptr_t)forkret;
     child->ctx.sp = (uint64_t)(uintptr_t)proc_kstack_top(child);
+    proc_fd_copy(child, parent);
     sched_make_ready(child);
 
-    if (parent->heap_top > USER_HEAP_BASE) {
+    if (parent->mm->areas[MM_HEAP].end > USER_HEAP_BASE) {
         sample_va = USER_HEAP_BASE;
     }
     kprintf("[vm] fork parent pid=%d child pid=%d va=", parent->pid, child->pid);
@@ -345,44 +195,31 @@ struct proc *proc_fork(void)
     console_write("/");
     console_write_hex(vm_translate(child->pagetable, sample_va));
     console_write("\n");
-    proc_fd_copy(child, parent);
     return child;
-}
-
-static uint64_t prepare_exec_image(struct user_image *img)
-{
-    uint64_t pt = vm_new();
-    if (pt != 0 && map_image(pt, img) != 0) {
-        uvm_destroy(pt, USER_HEAP_BASE);
-        return 0;
-    }
-    return pt;
 }
 
 int user_exec_current(const char *name)
 {
     struct user_image *img = find_image(name);
-    uint64_t pt;
-    uint64_t old_pt = current->pagetable;
-    uint64_t old_heap = current->heap_top;
+    struct mm_struct *mm;
+    struct mm_struct *old = current->mm;
 
     if (img == 0) {
         return OS_ENOENT;
     }
-    pt = prepare_exec_image(img);
-    if (pt == 0) {
+    mm = prepare_exec_image(img);
+    if (!mm) {
         return OS_ENOMEM;
     }
 
-    current->pagetable = pt;
-    current->heap_top = USER_HEAP_BASE;
+    mm_switch_proc(current, mm);
     current->heap_pages = 0;
     current->vm_fault_count = 0;
     current->vm_evict_count = 0;
     strncpy(current->name, name, sizeof(current->name) - 1);
-    vm_switch(pt);
+    vm_switch(mm->root);
     vm_swap_release(current);
-    uvm_destroy(old_pt, old_heap);
+    mm_destroy(old);
 
     /* exec 后新程序不应继承旧程序的通用寄存器；trap_return 会恢复整帧。 */
     memset(current->tf, 0, TRAP_FRAME_SIZE);
@@ -396,9 +233,6 @@ int user_exec_current(const char *name)
 }
 
 #else /* PLATFORM_ZYNQ */
-
-#define ARM_SECTION_SIZE 0x100000UL
-#define ARM_SECTION_PAGES 256UL
 
 void *proc_kstack_base(struct proc *p);
 
@@ -436,65 +270,9 @@ static struct user_image *find_image(const char *name)
     return 0;
 }
 
-void uvm_destroy(uint64_t pagetable, uint64_t heap_top)
+static struct mm_struct *prepare_exec_image(struct user_image *img)
 {
-    uint64_t code;
-    uint64_t stack;
-
-    (void)heap_top;
-    if (pagetable == 0 || pagetable == vm_kernel_pagetable()) {
-        return;
-    }
-    code = vm_translate(pagetable, USER_BASE);
-    stack = vm_translate(pagetable, USER_STACK_TOP - ARM_SECTION_SIZE);
-    if (code != 0) {
-        pmm_free_pages(code, ARM_SECTION_PAGES);
-    }
-    if (stack != 0) {
-        pmm_free_pages(stack, ARM_SECTION_PAGES);
-    }
-    vm_free(pagetable);
-}
-
-static int map_image(uint64_t pagetable, struct user_image *img)
-{
-    uint64_t size = (uint64_t)(img->end - img->start);
-    uint64_t code_pa;
-    uint64_t stack_pa;
-
-    /* 堆从 USER_HEAP_BASE 开始生长，镜像不能覆盖堆区。 */
-    if (size > USER_HEAP_BASE - USER_BASE) {
-        return -1;
-    }
-    code_pa = pmm_alloc_pages_aligned(ARM_SECTION_PAGES, ARM_SECTION_PAGES);
-    stack_pa = pmm_alloc_pages_aligned(ARM_SECTION_PAGES, ARM_SECTION_PAGES);
-    if (code_pa == 0 || stack_pa == 0) {
-        if (code_pa != 0) {
-            pmm_free_pages(code_pa, ARM_SECTION_PAGES);
-        }
-        if (stack_pa != 0) {
-            pmm_free_pages(stack_pa, ARM_SECTION_PAGES);
-        }
-        return -1;
-    }
-    memset((void *)(uintptr_t)code_pa, 0, ARM_SECTION_SIZE);
-    memcpy((void *)(uintptr_t)code_pa, img->start, size);
-    memset((void *)(uintptr_t)stack_pa, 0, ARM_SECTION_SIZE);
-
-    if (vm_map(pagetable, USER_BASE, code_pa,
-               VM_READ | VM_WRITE | VM_EXEC | VM_USER | VM_SECTION) != 0) {
-        pmm_free_pages(code_pa, ARM_SECTION_PAGES);
-        pmm_free_pages(stack_pa, ARM_SECTION_PAGES);
-        return -1;
-    }
-    if (vm_map(pagetable, USER_STACK_TOP - ARM_SECTION_SIZE, stack_pa,
-               VM_READ | VM_WRITE | VM_USER | VM_SECTION) != 0) {
-        vm_unmap(pagetable, USER_BASE);
-        pmm_free_pages(code_pa, ARM_SECTION_PAGES);
-        pmm_free_pages(stack_pa, ARM_SECTION_PAGES);
-        return -1;
-    }
-    return 0;
+    return mm_create(img->start, (uint64_t)(img->end - img->start));
 }
 
 void arm_enter_user(struct trap_frame *tf);
@@ -545,17 +323,12 @@ static struct proc *user_create(const char *name, const char *image)
     }
     strncpy(p->name, name, sizeof(p->name) - 1);
     p->is_user = 1;
-    p->pagetable = vm_new();
-    if (p->pagetable == 0) {
+    struct mm_struct *mm = prepare_exec_image(img);
+    if (!mm) {
         proc_free(p);
         return 0;
     }
-    if (map_image(p->pagetable, img) != 0) {
-        uvm_destroy(p->pagetable, USER_HEAP_BASE);
-        proc_free(p);
-        return 0;
-    }
-    p->heap_top = USER_HEAP_BASE;
+    mm_switch_proc(p, mm);
     build_user_frame(p);
     kprintf("[user] ARM %s pid=%d code=%d bytes at 0x40000000\n",
             name, p->pid, (int)(img->end - img->start));
@@ -585,10 +358,6 @@ struct proc *proc_fork(void)
 {
     struct proc *parent = current;
     struct proc *child = proc_alloc();
-    uint64_t code_src;
-    uint64_t stack_src;
-    uint64_t code_dst;
-    uint64_t stack_dst;
 
     if (child == 0) {
         return 0;
@@ -596,88 +365,44 @@ struct proc *proc_fork(void)
     strncpy(child->name, "child", sizeof(child->name) - 1);
     child->is_user = 1;
     child->parent = parent;
-    child->pagetable = vm_new();
-    if (child->pagetable == 0) {
-        proc_free(child);
-        return 0;
-    }
-
-    code_src = vm_translate(parent->pagetable, USER_BASE);
-    stack_src = vm_translate(parent->pagetable, USER_STACK_TOP - ARM_SECTION_SIZE);
-    code_dst = pmm_alloc_pages_aligned(ARM_SECTION_PAGES, ARM_SECTION_PAGES);
-    stack_dst = pmm_alloc_pages_aligned(ARM_SECTION_PAGES, ARM_SECTION_PAGES);
-    if (code_src == 0 || stack_src == 0 || code_dst == 0 || stack_dst == 0) {
-        if (code_dst != 0) {
-            pmm_free_pages(code_dst, ARM_SECTION_PAGES);
-        }
-        if (stack_dst != 0) {
-            pmm_free_pages(stack_dst, ARM_SECTION_PAGES);
-        }
+    if (mm_clone(parent, child) != 0) {
         discard_child(child);
         return 0;
     }
 
-    memcpy((void *)(uintptr_t)code_dst, (void *)(uintptr_t)code_src, ARM_SECTION_SIZE);
-    memcpy((void *)(uintptr_t)stack_dst, (void *)(uintptr_t)stack_src, ARM_SECTION_SIZE);
-    if (vm_map(child->pagetable, USER_BASE, code_dst,
-               VM_READ | VM_WRITE | VM_EXEC | VM_USER | VM_SECTION) != 0 ||
-        vm_map(child->pagetable, USER_STACK_TOP - ARM_SECTION_SIZE, stack_dst,
-               VM_READ | VM_WRITE | VM_USER | VM_SECTION) != 0) {
-        /* 先解除可能已成功的段映射，避免 uvm_destroy 再次释放同一物理页。 */
-        vm_unmap(child->pagetable, USER_BASE);
-        vm_unmap(child->pagetable, USER_STACK_TOP - ARM_SECTION_SIZE);
-        pmm_free_pages(code_dst, ARM_SECTION_PAGES);
-        pmm_free_pages(stack_dst, ARM_SECTION_PAGES);
-        discard_child(child);
-        return 0;
-    }
-
-    child->heap_top = parent->heap_top;
     child->tf = (struct trap_frame *)proc_kstack_base(child);
     memcpy(child->tf, parent->tf, sizeof(*child->tf));
     child->tf->r[0] = 0;
     child->ctx.lr = (uint32_t)(uintptr_t)forkret;
     child->ctx.sp = (uint32_t)(uintptr_t)proc_kstack_top(child);
+    proc_fd_copy(child, parent);
     sched_make_ready(child);
 
     kprintf("[vm] ARM fork parent pid=%d child pid=%d\n", parent->pid, child->pid);
-    proc_fd_copy(child, parent);
     return child;
-}
-
-static uint64_t prepare_exec_image(struct user_image *img)
-{
-    uint64_t pt = vm_new();
-    if (pt != 0 && map_image(pt, img) != 0) {
-        uvm_destroy(pt, USER_HEAP_BASE);
-        return 0;
-    }
-    return pt;
 }
 
 int user_exec_current(const char *name)
 {
     struct user_image *img = find_image(name);
-    uint64_t pt;
-    uint64_t old_pt = current->pagetable;
-    uint64_t old_heap = current->heap_top;
+    struct mm_struct *mm;
+    struct mm_struct *old = current->mm;
 
     if (img == 0) {
         return OS_ENOENT;
     }
-    pt = prepare_exec_image(img);
-    if (pt == 0) {
+    mm = prepare_exec_image(img);
+    if (!mm) {
         return OS_ENOMEM;
     }
 
-    current->pagetable = pt;
-    current->heap_top = USER_HEAP_BASE;
+    mm_switch_proc(current, mm);
     current->heap_pages = 0;
     current->vm_fault_count = 0;
     current->vm_evict_count = 0;
     strncpy(current->name, name, sizeof(current->name) - 1);
-    vm_switch(pt);
-    uvm_destroy(old_pt, old_heap);
+    vm_switch(mm->root);
+    mm_destroy(old);
 
     /* 丢弃当前 SVC 帧，直接从新镜像入口返回用户态。 */
     memset(current->tf->r, 0, sizeof(current->tf->r));
@@ -716,7 +441,7 @@ static void swap_backing_selftest(void)
     }
     current = parent;
     const unsigned heap_pages = USER_PAGE_LIMIT + 4;
-    parent->heap_top = USER_HEAP_BASE + heap_pages * PAGE_SIZE;
+    KASSERT(mm_resize_heap(parent, USER_HEAP_BASE + heap_pages * PAGE_SIZE) == 0);
     for (unsigned i = 0; i < heap_pages; i++) {
         uint64_t va = USER_HEAP_BASE + i * PAGE_SIZE;
         if (!vm_handle_fault(va, 1, 0)) {
@@ -726,10 +451,10 @@ static void swap_backing_selftest(void)
     }
 
     uint64_t swapped = USER_HEAP_BASE;
-    while (swapped < parent->heap_top && vm_translate(parent->pagetable, swapped) != 0) {
+    while (swapped < parent->mm->areas[MM_HEAP].end && vm_translate(parent->pagetable, swapped) != 0) {
         swapped += PAGE_SIZE;
     }
-    if (swapped == parent->heap_top || parent->heap_pages != USER_PAGE_LIMIT) {
+    if (swapped == parent->mm->areas[MM_HEAP].end || parent->heap_pages != USER_PAGE_LIMIT) {
         panic("[verify] fixture did not exercise eviction");
     }
     uint8_t expected = (uint8_t)((swapped - USER_HEAP_BASE) / PAGE_SIZE + 1);
@@ -760,19 +485,18 @@ static void swap_backing_selftest(void)
     }
     /* A shrink before regrow must discard backing even for non-resident pages. */
     uintptr_t remaining_swapped = USER_HEAP_BASE;
-    while (remaining_swapped < parent->heap_top && vm_translate(parent->pagetable, remaining_swapped) != 0) {
+    while (remaining_swapped < parent->mm->areas[MM_HEAP].end && vm_translate(parent->pagetable, remaining_swapped) != 0) {
         remaining_swapped += PAGE_SIZE;
     }
-    if (remaining_swapped >= parent->heap_top) {
+    if (remaining_swapped >= parent->mm->areas[MM_HEAP].end) {
         panic("[verify] no swapped page for shrink");
     }
-    uint64_t old_top = parent->heap_top;
-    vm_release_range(parent->pagetable, USER_HEAP_BASE, old_top);
-    parent->heap_top = USER_HEAP_BASE;
+    uint64_t old_top = parent->mm->areas[MM_HEAP].end;
+    KASSERT(mm_resize_heap(parent, USER_HEAP_BASE) == 0);
     if (vm_handle_fault(remaining_swapped, 0, 0)) {
         panic("[verify] shrunk heap still accepted a fault");
     }
-    parent->heap_top = old_top;
+    KASSERT(mm_resize_heap(parent, old_top) == 0);
     if (parent->heap_pages != 0 || !vm_handle_fault(remaining_swapped, 0, 0) ||
         *(volatile uint8_t *)(uintptr_t)vm_translate(parent->pagetable, remaining_swapped) != 0) {
         panic("[verify] shrink/regrow exposed stale data");
@@ -787,6 +511,31 @@ static void swap_backing_selftest(void)
 }
 #endif
 
+static void address_space_selftest(struct proc *p)
+{
+    const struct vm_area *heap = &p->mm->areas[MM_HEAP];
+    uint64_t guard = USER_STACK_TOP - 2 * PAGE_SIZE;
+    unsigned flags;
+    uint64_t pa;
+    char byte = 0;
+
+    KASSERT(vm_lookup(p->pagetable, USER_STACK_TOP - 1, &pa, &flags) &&
+            (flags & (VM_USER | VM_READ | VM_WRITE | VM_EXEC)) == (VM_USER | VM_READ | VM_WRITE));
+    KASSERT(!vm_lookup(p->pagetable, guard, &pa, &flags));
+    KASSERT(mm_find_area(p->mm, guard) == 0 &&
+            copy_from_user(p->pagetable, &byte, guard, 1) != 0);
+    KASSERT(mm_resize_heap(p, USER_HEAP_LIMIT + 1) != 0 && heap->end == USER_HEAP_BASE);
+#ifdef PLATFORM_ZYNQ
+    uint64_t before = pmm_free_page_count();
+    pmm_test_begin(1);
+    KASSERT(mm_resize_heap(p, USER_HEAP_BASE + 2 * PAGE_SIZE) != 0);
+    pmm_test_end();
+    KASSERT(heap->end == USER_HEAP_BASE && pmm_free_page_count() == before &&
+            !vm_lookup(p->pagetable, USER_HEAP_BASE, &pa, &flags));
+#endif
+    kprintf("[verify] VMA guard and small user pages ok\n");
+}
+
 void user_lifecycle_selftest(void)
 {
     struct proc *kmain_proc = current;
@@ -799,6 +548,7 @@ void user_lifecycle_selftest(void)
     }
     parent->fd[3] = fs_file_index(file) + 1;
     current = parent;
+    address_space_selftest(parent);
 
     uint64_t old_pt = parent->pagetable;
     uint64_t old_code = vm_translate(old_pt, USER_BASE);
@@ -811,17 +561,17 @@ void user_lifecycle_selftest(void)
 
     /* Successful staging supplies the exact number of allocation points to fail. */
     pmm_test_begin(-1);
-    uint64_t candidate = prepare_exec_image(find_image("hello"));
+    struct mm_struct *candidate = prepare_exec_image(find_image("hello"));
     unsigned exec_attempts = pmm_test_end();
     if (candidate == 0 || exec_attempts == 0) {
         panic("[verify] could not stage exec");
     }
-    uvm_destroy(candidate, USER_HEAP_BASE);
+    mm_destroy(candidate);
     for (unsigned n = 0; n < exec_attempts; n++) {
         pmm_test_begin((int)n);
         int err = user_exec_current("hello");
         pmm_test_end();
-        if (err != OS_ENOMEM || parent->pagetable != old_pt || parent->heap_top != USER_HEAP_BASE ||
+        if (err != OS_ENOMEM || parent->pagetable != old_pt || parent->mm->areas[MM_HEAP].end != USER_HEAP_BASE ||
             vm_translate(old_pt, USER_BASE) != old_code || vm_translate(old_pt, USER_STACK_TOP - PAGE_SIZE) != stack ||
             file->refs != 1 || pmm_free_page_count() != pages || used_proc_slots() != slots) {
             panic("[verify] exec rollback at allocation %d", (int)n);

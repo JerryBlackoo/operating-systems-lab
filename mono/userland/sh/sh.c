@@ -22,6 +22,20 @@ static void check_syscall_buffers(void)
         os_exit(1);
     }
     os_puts("[verify] syscall bad pointers rejected without consuming file data\n");
+
+    volatile char *heap = (volatile char *)os_sbrk(8192);
+    if ((long)heap < 0 || heap[0] != 0 || heap[4096] != 0) {
+        os_puts("[verify] heap growth FAILED\n");
+        os_exit(1);
+    }
+    heap[4096] = 42;
+    if (os_sbrk(-4096) != (long)(heap + 8192) ||
+        os_sbrk(4096) != (long)(heap + 4096) || heap[4096] != 0 ||
+        os_sbrk(-8192) != (long)(heap + 8192)) {
+        os_puts("[verify] heap shrink and regrow FAILED\n");
+        os_exit(1);
+    }
+    os_puts("[verify] user heap grow shrink regrow ok\n");
 }
 #endif
 

@@ -60,7 +60,7 @@ struct proc {
     struct context ctx;
     struct trap_frame *tf;
     uint64_t pagetable;
-    uint64_t heap_top;
+    struct mm_struct *mm; /* NULL for kernel threads. */
     int is_user;
     int exit_code;
     int wait_pid;

@@ -8,6 +8,7 @@
 #include "memory/memory.h"
 #include "mm/trap_vm.h"
 #include "mm/vm.h"
+#include "mm/address_space.h"
 #include "mm/uaccess.h"
 #include "proc/proc.h"
 #include "proc/user.h"
@@ -88,7 +89,10 @@ static int64_t sys_exec(uint64_t uva)
 
 static int64_t sys_sbrk(int64_t delta)
 {
-    uint64_t old = current->heap_top;
+    if (!current->mm) {
+        return OS_EINVAL;
+    }
+    uint64_t old = current->mm->areas[MM_HEAP].end;
     uint64_t limit = USER_HEAP_LIMIT;
     uint64_t new_top = old;
 
@@ -108,10 +112,10 @@ static int64_t sys_sbrk(int64_t delta)
             return OS_EINVAL;
         }
         new_top = old - drop;
-        /* 收缩的堆页要立即回收：它们已在 heap_top 之外，换出和退出扫描都不会再处理。 */
-        vm_release_range(current->pagetable, new_top, old);
     }
-    current->heap_top = new_top;
+    if (mm_resize_heap(current, new_top) != 0) {
+        return OS_ENOMEM;
+    }
     return (int64_t)old;
 }
 
@@ -465,8 +469,7 @@ int64_t arm_syscall_dispatch(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2)
 
 void proc_exit_cleanup(void)
 {
-    uint64_t old_pt = current->pagetable;
-    uint64_t old_heap = current->heap_top;
+    struct mm_struct *old = current->mm;
 
     console_waiter_remove(current);
 
@@ -481,10 +484,10 @@ void proc_exit_cleanup(void)
         }
     }
     vm_swap_release(current);
-    if (old_pt != vm_kernel_pagetable()) {
+    if (old) {
         vm_switch(vm_kernel_pagetable());
-        current->pagetable = vm_kernel_pagetable();
-        uvm_destroy(old_pt, old_heap);
+        mm_switch_proc(current, 0);
+        mm_destroy(old);
     }
 }
 

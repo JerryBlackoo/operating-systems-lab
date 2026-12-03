@@ -18,7 +18,7 @@ struct proc;
 void vm_swap_release(const struct proc *p);
 
 /* 释放 [start, end) 区间内的用户页与交换槽位（非 RISC-V 架构为空实现）。 */
-void vm_release_range(uint64_t pagetable, uint64_t start, uint64_t end);
+void vm_release_range(struct proc *p, uint64_t start, uint64_t end);
 
 /* Duplicate backing page for fork; 1=copied, 0=absent, -1=conflicting destination. */
 int vm_swap_clone(const struct proc *src, uint64_t va, const struct proc *dst);
