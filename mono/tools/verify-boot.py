@@ -75,6 +75,8 @@ def verify(args):
         required.extend((b"[verify] FPGA GPIO mock register masking", b"[verify] user read /dev/fpga0"))
     if args.trace:
         required.extend((b"[verify] block benchmark", b"trace: nominal_counter_hz=", b"trace: event"))
+    if args.dma_mock:
+        required.extend((b"[verify] FPGA DMA mock bounce buffers", b"[verify] user DMA loopback via devfs ok"))
     cursor = 0
     stage = 0
     failure = "timed out"
@@ -144,6 +146,7 @@ def main():
     parser.add_argument("--arch", required=True, choices=("riscv", "arm"))
     parser.add_argument("--log", type=Path, required=True)
     parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--dma-mock", action="store_true")
     parser.add_argument("--fpga-mock", action="store_true")
     parser.add_argument("--dcache", action="store_true")
     parser.add_argument("--policy", default="rr")

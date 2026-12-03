@@ -109,6 +109,9 @@ static void map_kernel(uint32_t *l1)
 #ifdef MONO_FPGA_ZYNQ
     l1[MONO_FPGA_GPIO_BASE >> 20] = section_desc(MONO_FPGA_GPIO_BASE, 1, 0, 0, 1);
 #endif
+#ifdef MONO_FPGA_DMA_ZYNQ
+    l1[MONO_FPGA_DMA_BASE >> 20] = section_desc(MONO_FPGA_DMA_BASE, 1, 0, 0, 1);
+#endif
 }
 
 static void clean_range(const void *start, uint32_t len)
@@ -130,6 +133,29 @@ void arch_sync_executable(uint64_t pa, uint64_t len)
     clean_range((const void *)(uintptr_t)pa, (uint32_t)len);
     __asm__ volatile("mcr p15, 0, %0, c7, c5, 0" : : "r"(0u) : "memory");
     __asm__ volatile("dsb\nisb" ::: "memory");
+}
+
+/* Only the DMA driver owns these entire PMM pages. No unrelated object is
+ * allowed in any cache line that may be invalidated by MVA. */
+void arch_dma_prepare(uintptr_t pa, uint32_t len, int device_writes)
+{
+    uintptr_t end = pa + len;
+    for (uintptr_t at = pa & ~(uintptr_t)31u; at < end; at += 32) {
+        if (device_writes)
+            __asm__ volatile("mcr p15, 0, %0, c7, c14, 1" : : "r"(at) : "memory");
+        else
+            __asm__ volatile("mcr p15, 0, %0, c7, c10, 1" : : "r"(at) : "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+void arch_dma_finish(uintptr_t pa, uint32_t len)
+{
+    __asm__ volatile("dsb sy" ::: "memory");
+    uintptr_t end = pa + len;
+    for (uintptr_t at = pa & ~(uintptr_t)31u; at < end; at += 32)
+        __asm__ volatile("mcr p15, 0, %0, c7, c6, 1" : : "r"(at) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
 }
 
 void arch_vm_init(void)

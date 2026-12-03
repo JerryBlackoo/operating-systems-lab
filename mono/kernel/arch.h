@@ -32,6 +32,10 @@ uint64_t arch_measure_ticks(void);
 uint64_t arch_measure_hz(void);
 void arch_mmio_barrier(void);
 void arch_sync_executable(uint64_t pa, uint64_t len);
+#ifdef PLATFORM_ZYNQ
+void arch_dma_prepare(uintptr_t pa, uint32_t len, int device_writes);
+void arch_dma_finish(uintptr_t pa, uint32_t len);
+#endif
 
 static inline uint8_t mmio_read8(uintptr_t addr)
 {

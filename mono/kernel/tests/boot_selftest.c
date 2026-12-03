@@ -1,4 +1,7 @@
 #include "tests/boot_selftest.h"
+#if defined(MONO_FPGA_DMA_MOCK) || defined(MONO_FPGA_DMA_ZYNQ)
+#include "drivers/fpga/axi_dma.h"
+#endif
 
 #include "console.h"
 #ifdef MONO_FPGA_MOCK
@@ -57,6 +60,9 @@ void boot_selftest_before_irq(void)
 #endif
     fs_selftest();
     dev_selftest();
+#ifdef MONO_FPGA_DMA_MOCK
+    fpga_dma_selftest();
+#endif
 #ifdef MONO_FPGA_MOCK
     fpga_gpio_selftest();
 #endif

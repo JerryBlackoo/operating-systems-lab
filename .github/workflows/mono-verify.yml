@@ -70,8 +70,9 @@ jobs:
       - name: Exercise FPGA GPIO mock and cross-build the board driver
         if: matrix.arch == 'arm'
         run: |
-          make -C mono -j2 ARCH=arm FPGA_DEMO=mock MODE=verify STRICT=1 verify
-          make -C mono -j2 ARCH=arm FPGA_DEMO=zynq-gpio MODE=release STRICT=1 bin
+          make -C mono -j2 ARCH=arm FPGA_DEMO=mock FPGA_DMA=mock ARM_DCACHE=1 MODE=verify STRICT=1 verify
+          make -C mono -j2 ARCH=arm FPGA_DEMO=zynq-gpio FPGA_DMA=zynq FPGA_DMA_BASE=0x40400000u MODE=verify STRICT=1 bin
+          (cd mono/build/arm-verify-dma-zynq-0x40400000u-fpga-zynq-gpio-0x41200000u-61-0u && sha256sum kernel.bin > kernel.bin.sha256)
       - name: Package Z7-Lite validation image
         if: matrix.arch == 'arm'
         run: |
@@ -87,6 +88,14 @@ jobs:
           path: |
             mono/build/arm-verify/kernel.bin
             mono/build/arm-verify/kernel.bin.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: matrix.arch == 'arm'
+        with:
+          name: z7-lite-fpga-specialized-cross-build
+          path: |
+            mono/build/arm-verify-dma-zynq-0x40400000u-fpga-zynq-gpio-0x41200000u-61-0u/kernel.bin
+            mono/build/arm-verify-dma-zynq-0x40400000u-fpga-zynq-gpio-0x41200000u-61-0u/kernel.bin.sha256
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()

@@ -1,4 +1,7 @@
 #include "arch.h"
+#if defined(MONO_FPGA_DMA_MOCK) || defined(MONO_FPGA_DMA_ZYNQ)
+#include "drivers/fpga/axi_dma.h"
+#endif
 #include "clock/clock.h"
 #if defined(MONO_FPGA_MOCK) || defined(MONO_FPGA_ZYNQ)
 #include "drivers/fpga/axi_gpio.h"
@@ -47,6 +50,9 @@ void kmain(void)
     memory_init();
     vm_init();
     vm_fault_init();
+#if defined(MONO_FPGA_DMA_MOCK) || defined(MONO_FPGA_DMA_ZYNQ)
+    KASSERT(fpga_dma_init() == 0);
+#endif
 #if defined(MONO_FPGA_MOCK) || defined(MONO_FPGA_ZYNQ)
     KASSERT(fpga_gpio_init() == 0);
 #endif

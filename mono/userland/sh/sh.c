@@ -446,6 +446,17 @@ int main(void)
 #ifdef MONO_VERIFY
     check_syscall_buffers();
     check_pipe();
+#ifdef MONO_FPGA_DMA_MOCK
+    long dma = os_open("/dev/fpgadma0", OS_O_RDWR);
+    char echo[4] = {0};
+    if (dma < 0 || os_write((int)dma, "abc", 4) != 4 ||
+        os_read((int)dma, echo, sizeof(echo)) != sizeof(echo) ||
+        os_strcmp(echo, "abc") != 0 || os_close((int)dma) != 0) {
+        os_puts("[verify] DMA loopback from user FAILED\n");
+        os_exit(1);
+    }
+    os_puts("[verify] user DMA loopback via devfs ok\n");
+#endif
 #ifdef MONO_FPGA_MOCK
     long fpga = os_open("/dev/fpga0", OS_O_RDONLY);
     struct os_fpga_gpio_state gpio;

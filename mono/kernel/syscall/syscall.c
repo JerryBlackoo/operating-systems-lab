@@ -1,4 +1,7 @@
 #include "syscall/syscall.h"
+#if defined(MONO_FPGA_DMA_MOCK) || defined(MONO_FPGA_DMA_ZYNQ)
+#include "drivers/fpga/axi_dma.h"
+#endif
 
 #include "console.h"
 #include "dev/device.h"
@@ -594,6 +597,9 @@ void proc_exit_cleanup(void)
     struct mm_struct *old = current->mm;
 
     console_waiter_remove(current);
+#if defined(MONO_FPGA_DMA_MOCK) || defined(MONO_FPGA_DMA_ZYNQ)
+    fpga_dma_discard(current->pid);
+#endif
 
     /* 归还该进程占用的文件表槽位，避免退出时泄漏。 */
     for (int fd = 0; fd < VFS_MAX_FD; fd++) {
