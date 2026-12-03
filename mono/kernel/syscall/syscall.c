@@ -558,7 +558,7 @@ void proc_exit_cleanup(void)
             current->fd[fd] = -1;
         }
     }
-    vm_release_pid(current->pid);
+    vm_swap_release(current);
     if (old_pt != vm_kernel_pagetable()) {
         vm_switch(vm_kernel_pagetable());
         current->pagetable = vm_kernel_pagetable();

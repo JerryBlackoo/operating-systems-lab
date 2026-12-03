@@ -13,14 +13,17 @@ extern int evict_count;
 int vm_handle_fault(uint64_t va, int write, int exec);
 void vm_stats_print(void);
 
-/* 进程退出时释放其交换槽位（非 RISC-V 架构为空实现）。 */
-void vm_release_pid(int pid);
+struct proc;
+/* Drop this address space's backing pages (no-op on ARM). */
+void vm_swap_release(const struct proc *p);
 
 /* 释放 [start, end) 区间内的用户页与交换槽位（非 RISC-V 架构为空实现）。 */
 void vm_release_range(uint64_t pagetable, uint64_t start, uint64_t end);
 
-/* fork 时把 src_pid 的换出页复制成 dst_pid 的换出页（不占用常驻页）。
- * 返回 1=已复制，0=源页无换出副本，-1=交换区已满。 */
-int vm_swap_clone(int src_pid, uint64_t va, int dst_pid);
+/* Duplicate backing page for fork; 1=copied, 0=absent, -1=conflicting destination. */
+int vm_swap_clone(const struct proc *src, uint64_t va, const struct proc *dst);
+#if defined(MONO_VERIFY) && !defined(PLATFORM_ZYNQ)
+unsigned vm_swap_lookup_count(void);
+#endif
 
 #endif

@@ -35,7 +35,7 @@ static void proc_fd_copy(struct proc *child, struct proc *parent)
 /* An unpublished child owns all mapped user pages and, on RISC-V, its swap copies. */
 static void discard_child(struct proc *child)
 {
-    vm_release_pid(child->pid);
+    vm_swap_release(child);
     uvm_destroy(child->pagetable, child->heap_top);
     proc_free(child);
 }
@@ -242,17 +242,17 @@ void uvm_destroy(uint64_t pagetable, uint64_t heap_top)
 }
 
 static int copy_user_range(uint64_t src_pt, uint64_t dst_pt, uint64_t start,
-                           uint64_t end, int perm, int src_pid, int dst_pid)
+                           uint64_t end, int perm, const struct proc *source, const struct proc *target)
 {
     for (uint64_t va = start; va < end; va += PAGE_SIZE) {
         uint64_t src = vm_translate(src_pt, va);
         uint64_t page;
 
         if (src == 0) {
-            int cloned = vm_swap_clone(src_pid, va, dst_pid);
+            int cloned = vm_swap_clone(source, va, target);
 
             if (cloned < 0) {
-                /* swap 区已满：不能静默丢掉父进程换出的数据。 */
+                /* A conflicting backing slot must not discard the parent copy. */
                 return -1;
             }
             /* cloned > 0：子进程也持有换出副本；0：父进程从未访问过该页。
@@ -309,13 +309,13 @@ struct proc *proc_fork(void)
      * fork 复制就额外获得执行权限。 */
     if (copy_user_range(parent->pagetable, child->pagetable, USER_BASE, USER_HEAP_BASE,
                         VM_READ | VM_WRITE | VM_EXEC | VM_USER,
-                        parent->pid, child->pid) != 0 ||
+                        parent, child) != 0 ||
         copy_user_range(parent->pagetable, child->pagetable, USER_HEAP_BASE, parent->heap_top,
                         VM_READ | VM_WRITE | VM_USER,
-                        parent->pid, child->pid) != 0 ||
+                        parent, child) != 0 ||
         copy_user_range(parent->pagetable, child->pagetable, USER_STACK_TOP - PAGE_SIZE,
                         USER_STACK_TOP, VM_READ | VM_WRITE | VM_USER,
-                        parent->pid, child->pid) != 0) {
+                        parent, child) != 0) {
         discard_child(child);
         return 0;
     }
@@ -381,7 +381,7 @@ int user_exec_current(const char *name)
     current->vm_evict_count = 0;
     strncpy(current->name, name, sizeof(current->name) - 1);
     vm_switch(pt);
-    vm_release_pid(current->pid);
+    vm_swap_release(current);
     uvm_destroy(old_pt, old_heap);
 
     /* exec 后新程序不应继承旧程序的通用寄存器；trap_return 会恢复整帧。 */
@@ -704,6 +704,89 @@ static unsigned used_proc_slots(void)
     return n;
 }
 
+#ifndef PLATFORM_ZYNQ
+static void swap_backing_selftest(void)
+{
+    struct proc *kernel = current;
+    uint64_t before = pmm_free_page_count();
+    unsigned slots = used_proc_slots();
+    struct proc *parent = user_create("swap-verify", "hello");
+    if (parent == 0) {
+        panic("[verify] no process for swap fixture");
+    }
+    current = parent;
+    const unsigned heap_pages = USER_PAGE_LIMIT + 4;
+    parent->heap_top = USER_HEAP_BASE + heap_pages * PAGE_SIZE;
+    for (unsigned i = 0; i < heap_pages; i++) {
+        uint64_t va = USER_HEAP_BASE + i * PAGE_SIZE;
+        if (!vm_handle_fault(va, 1, 0)) {
+            panic("[verify] swap fixture allocation");
+        }
+        *(volatile uint8_t *)(uintptr_t)vm_translate(parent->pagetable, va) = (uint8_t)(i + 1);
+    }
+
+    uint64_t swapped = USER_HEAP_BASE;
+    while (swapped < parent->heap_top && vm_translate(parent->pagetable, swapped) != 0) {
+        swapped += PAGE_SIZE;
+    }
+    if (swapped == parent->heap_top || parent->heap_pages != USER_PAGE_LIMIT) {
+        panic("[verify] fixture did not exercise eviction");
+    }
+    uint8_t expected = (uint8_t)((swapped - USER_HEAP_BASE) / PAGE_SIZE + 1);
+    struct proc *child = proc_fork();
+    if (child == 0 || vm_translate(child->pagetable, swapped) != 0) {
+        panic("[verify] fork did not retain swapped state");
+    }
+    current = child;
+    unsigned lookups = vm_swap_lookup_count();
+    if (!vm_handle_fault(swapped, 1, 0) || vm_swap_lookup_count() != lookups + 1 ||
+        child->heap_pages != USER_PAGE_LIMIT) {
+        panic("[verify] child swap-in used more than one slot lookup or lost accounting");
+    }
+    volatile uint8_t *child_byte = (volatile uint8_t *)(uintptr_t)vm_translate(child->pagetable, swapped);
+    if (*child_byte != expected) {
+        panic("[verify] child swap contents");
+    }
+    *child_byte = (uint8_t)(expected ^ 0xff);
+    proc_exit_cleanup();
+    proc_free(child);
+
+    current = parent;
+    lookups = vm_swap_lookup_count();
+    if (!vm_handle_fault(swapped, 0, 0) || vm_swap_lookup_count() != lookups + 1 ||
+        *(volatile uint8_t *)(uintptr_t)vm_translate(parent->pagetable, swapped) != expected ||
+        parent->heap_pages != USER_PAGE_LIMIT) {
+        panic("[verify] parent swap contents or accounting");
+    }
+    /* A shrink before regrow must discard backing even for non-resident pages. */
+    uintptr_t remaining_swapped = USER_HEAP_BASE;
+    while (remaining_swapped < parent->heap_top && vm_translate(parent->pagetable, remaining_swapped) != 0) {
+        remaining_swapped += PAGE_SIZE;
+    }
+    if (remaining_swapped >= parent->heap_top) {
+        panic("[verify] no swapped page for shrink");
+    }
+    uint64_t old_top = parent->heap_top;
+    vm_release_range(parent->pagetable, USER_HEAP_BASE, old_top);
+    parent->heap_top = USER_HEAP_BASE;
+    if (vm_handle_fault(remaining_swapped, 0, 0)) {
+        panic("[verify] shrunk heap still accepted a fault");
+    }
+    parent->heap_top = old_top;
+    if (parent->heap_pages != 0 || !vm_handle_fault(remaining_swapped, 0, 0) ||
+        *(volatile uint8_t *)(uintptr_t)vm_translate(parent->pagetable, remaining_swapped) != 0) {
+        panic("[verify] shrink/regrow exposed stale data");
+    }
+    proc_exit_cleanup();
+    proc_free(parent);
+    current = kernel;
+    if (pmm_free_page_count() != before || used_proc_slots() != slots) {
+        panic("[verify] backing store fixture leaked pages or process slots");
+    }
+    kprintf("[verify] indexed swap ok heap_pages=%d lookups_per_swapin=1\n", (int)heap_pages);
+}
+#endif
+
 void user_lifecycle_selftest(void)
 {
     struct proc *kmain_proc = current;
@@ -774,5 +857,8 @@ void user_lifecycle_selftest(void)
         panic("[verify] final lifecycle accounting");
     }
     kprintf("[verify] lifecycle rollback ok exec=%d fork=%d\n", (int)exec_attempts, (int)fork_attempts);
+#ifndef PLATFORM_ZYNQ
+    swap_backing_selftest();
+#endif
 }
 #endif

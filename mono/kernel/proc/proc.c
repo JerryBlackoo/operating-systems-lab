@@ -93,6 +93,11 @@ void proc_free(struct proc *p)
     arch_intr_restore(flags);
 }
 
+unsigned proc_slot_index(const struct proc *p)
+{
+    return (unsigned)(p - procs);
+}
+
 struct proc *proc_at(int index)
 {
     if (index < 0 || index >= MAX_PROCS) {

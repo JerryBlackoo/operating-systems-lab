@@ -85,6 +85,8 @@ struct proc *proc_alloc(void);
 void proc_free(struct proc *p);
 struct proc *proc_find(int pid);
 struct proc *proc_at(int index);
+/* For live entries allocated from the PCB array. */
+unsigned proc_slot_index(const struct proc *p);
 /* 启动时创建的 idle 线程；调度器在没有就绪任务时回退到它。 */
 struct proc *proc_idle(void);
 void proc_dump(void);

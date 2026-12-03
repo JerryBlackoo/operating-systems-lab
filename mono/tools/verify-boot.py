@@ -33,7 +33,8 @@ def verify(args):
         b"fork_test: parent",
     ]
     if args.arch == "riscv":
-        required.append(b"faulttest: demand paging and swap ok")
+        required.extend((b"faulttest: demand paging and swap ok",
+                         b"[verify] indexed swap ok heap_pages=52 lookups_per_swapin=1"))
     cursor = 0
     stage = 0
     failure = "timed out"
@@ -67,7 +68,7 @@ def verify(args):
                             proc.stdin.flush()
                 if stage == len(stages) and all(marker in transcript for marker in required):
                     for line in transcript.splitlines():
-                        if line.startswith((b"[verify] lifecycle", b"[verify] scheduler", b"[verify] semaphore")):
+                        if line.startswith((b"[verify] lifecycle", b"[verify] scheduler", b"[verify] semaphore", b"[verify] indexed swap")):
                             print(line.decode(errors="replace"))
                     print(f"PASS: {args.arch} boot, PMM/VM, block IO, synchronization and shell")
                     return 0
