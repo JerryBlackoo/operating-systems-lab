@@ -21,7 +21,18 @@ endif
 endif
 STRICT ?= 0
 VERIFY_REV ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
-BUILD_DIR := build/$(ARCH)$(if $(filter-out release,$(MODE)),-$(MODE))
+SCHED ?= rr
+SCHED_rr := 0
+SCHED_fcfs := 1
+SCHED_sjf := 2
+SCHED_srtf := 3
+SCHED_priority := 4
+SCHED_mlfq := 5
+SCHED_edf := 6
+ifeq ($(SCHED_$(SCHED)),)
+$(error unsupported SCHED=$(SCHED))
+endif
+BUILD_DIR := build/$(ARCH)$(if $(filter-out release,$(MODE)),-$(MODE))$(if $(filter-out rr,$(SCHED)),-$(SCHED))
 KERNEL := $(BUILD_DIR)/kernel.elf
 VERIFY_LOG ?= $(BUILD_DIR)/verify-boot.log
 ifeq ($(MODE),verify)
@@ -50,7 +61,7 @@ OPT_verify := -O2 -g -DMONO_VERIFY=1 -DMONO_VERIFY_REV=\"$(VERIFY_REV)\"
 WARN_FLAGS := -Wall -Wextra $(if $(filter 1,$(STRICT)),-Werror)
 COMMON_CFLAGS := -ffreestanding -fno-builtin -fno-stack-protector \
                  -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables \
-                 -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) -Ikernel -I.
+                 -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) -DMONO_SCHED_POLICY=$(SCHED_$(SCHED)) -Ikernel -I.
 
 COMMON_SRCS := kernel/boot/boot.c kernel/lib/string.c kernel/lib/kprintf.c \
                kernel/proc/proc.c kernel/proc/thread.c kernel/proc/sched.c kernel/proc/user.c \

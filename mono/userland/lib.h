@@ -49,6 +49,11 @@ static inline long os_fork(void)
     return os_syscall3(OS_SYS_FORK, 0, 0, 0);
 }
 
+static inline long os_sleep(unsigned ticks)
+{
+    return os_syscall3(OS_SYS_SLEEP, ticks, 0, 0);
+}
+
 static inline long os_waitpid(long pid, int32_t *status, unsigned options)
 {
     return os_syscall3(OS_SYS_WAITPID, pid, (long)status, (long)options);

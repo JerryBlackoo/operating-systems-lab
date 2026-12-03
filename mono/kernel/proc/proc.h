@@ -71,12 +71,11 @@ struct proc {
     int vm_fault_count; /* 本进程生命周期内的缺页次数 */
     int vm_evict_count; /* 本进程页面被换出的次数 */
     void (*kthread_fn)(void);
-    uint64_t sleep_until;
-#ifdef MONO_VERIFY
-    uint64_t ready_since;
-    uint64_t max_ready_wait;
-    unsigned dispatches;
-#endif
+    struct proc *run_prev, *run_next, *sleep_next, *reap_next;
+    unsigned on_runq, on_sleepq;
+    uint64_t sleep_until, ready_since, max_ready_wait, runtime_ticks, deadline_hint;
+    unsigned dispatches, slice_left, burst_hint, burst_remaining, priority_hint;
+    unsigned mlfq_level, boost_epoch;
 };
 
 extern struct proc *current;
@@ -93,6 +92,7 @@ struct proc *proc_idle(void);
 void proc_dump(void);
 #ifdef MONO_VERIFY
 void proc_pid_selftest(void);
+void sched_policy_selftest(void);
 #endif
 void proc_register_reaper(struct proc *p);
 void proc_terminate(int status) __attribute__((noreturn));
@@ -103,6 +103,11 @@ void thread_trampoline(void);
 void thread_exit(void) __attribute__((noreturn));
 void idle_loop(void);
 
+void sched_init(void);
+void proc_reap_detached(void);
+void sched_forget(struct proc *p);
+int sched_sleep(uint64_t duration);
+void sched_set_hints(struct proc *p, unsigned priority, unsigned estimate, uint64_t deadline);
 void sched(void);
 void sched_make_ready(struct proc *p);
 void yield(void);

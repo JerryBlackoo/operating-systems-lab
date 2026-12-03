@@ -57,6 +57,11 @@ jobs:
             make -C mono -j2 ARCH=${{ matrix.arch }} VERIFY=1 STRICT=1 \
               VERIFY_LOG=build/${{ matrix.arch }}-verify/verify-boot-$run.log verify
           done
+      - name: Run optional scheduling policies in QEMU
+        run: |
+          for policy in fcfs sjf srtf priority mlfq edf; do
+            make -C mono -j2 ARCH=${{ matrix.arch }} MODE=verify STRICT=1 SCHED="$policy" verify
+          done
       - name: Package Z7-Lite validation image
         if: matrix.arch == 'arm'
         run: |
@@ -79,6 +84,7 @@ jobs:
           name: mono-boot-${{ matrix.arch }}
           path: |
             mono/build/${{ matrix.arch }}-verify/verify-boot-*.log
+            mono/build/${{ matrix.arch }}-verify-*/verify-boot.log
             mono/build/${{ matrix.arch }}/release-boot-*.log
             mono/build/${{ matrix.arch }}/boot-baseline.txt
           if-no-files-found: ignore

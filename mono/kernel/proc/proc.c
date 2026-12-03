@@ -16,6 +16,7 @@ static uint8_t kstacks[MAX_PROCS][KSTACK_SIZE] __attribute__((aligned(16)));
 static int next_pid = 1;
 static struct proc *idle_proc;
 static struct proc *user_reaper;
+static struct proc *detached;
 
 struct proc *current;
 
@@ -43,7 +44,8 @@ void proc_init(void)
 {
     memset(procs, 0, sizeof(procs));
     next_pid = 1;
-    user_reaper = 0;
+    user_reaper = detached = 0;
+    sched_init();
 
     struct proc *p = &procs[0];
     p->pid = 0;
@@ -55,6 +57,8 @@ void proc_init(void)
 
     /* 内核主线程之后，idle 线程负责在没有可运行任务时进入 wfi。 */
     idle_proc = thread_create("idle", idle_loop);
+    KASSERT(idle_proc != 0);
+    sched_forget(idle_proc);
     kprintf("[proc] init: kmain pid=0, %d slots\n", MAX_PROCS);
 }
 
@@ -89,6 +93,7 @@ struct proc *proc_alloc(void)
             p->tf = 0;
             p->wait_pid = -1;
             p->parent = 0;
+            sched_set_hints(p, 10, 64, UINT64_MAX);
             for (int fd = 0; fd < 8; fd++) {
                 p->fd[fd] = -1;
             }
@@ -108,6 +113,7 @@ void proc_free(struct proc *p)
         return;
     }
     flags = arch_intr_save();
+    sched_forget(p);
     p->state = PROC_UNUSED;
     p->tf = 0;
     p->kthread_fn = 0;
@@ -185,6 +191,28 @@ static void wake_parent(const struct proc *child)
     }
 }
 
+static void queue_reap(struct proc *p)
+{
+    p->reap_next = detached;
+    detached = p;
+}
+
+void proc_reap_detached(void)
+{
+    /* Current still owns the kernel stack until after swtch. */
+    struct proc **link = &detached;
+    while (*link) {
+        struct proc *p = *link;
+        if (p == current) {
+            link = &p->reap_next;
+        } else {
+            *link = p->reap_next;
+            p->reap_next = 0;
+            proc_free(p);
+        }
+    }
+}
+
 void proc_terminate(int status)
 {
     arch_intr_disable();
@@ -203,13 +231,21 @@ void proc_terminate(int status)
         if (child->state != PROC_UNUSED && child->parent == p) {
             child->parent = user_reaper;
             if (child->state == PROC_ZOMBIE) {
-                wake_parent(child);
+                if (child->parent) {
+                    wake_parent(child);
+                } else {
+                    queue_reap(child);
+                }
             }
         }
     }
     p->exit_code = status;
     p->state = PROC_ZOMBIE;
-    wake_parent(p);
+    if (p->parent) {
+        wake_parent(p);
+    } else {
+        queue_reap(p);
+    }
     sched();
     panic("exited process resumed");
 }
