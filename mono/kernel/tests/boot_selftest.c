@@ -7,6 +7,7 @@
 #include "fs/fs.h"
 #include "lib/kprintf.h"
 #include "memory/memory.h"
+#include "memory/heap.h"
 #include "mm/vm.h"
 #include "proc/proc.h"
 #include "proc/user.h"
@@ -38,6 +39,7 @@ static void pmm_selftest(void)
 void boot_selftest_before_irq(void)
 {
     pmm_selftest();
+    heap_selftest();
     vm_selftest();
     bio_selftest();
     fs_selftest();

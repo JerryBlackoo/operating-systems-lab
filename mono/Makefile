@@ -57,7 +57,7 @@ COMMON_SRCS := kernel/boot/boot.c kernel/lib/string.c kernel/lib/kprintf.c \
                kernel/sync/sem.c kernel/sync/mutex.c kernel/sync/banker.c \
                kernel/syscall/syscall.c kernel/mm/vm.c kernel/mm/trap_vm.c kernel/mm/uaccess.c \
                kernel/fs/bio.c kernel/fs/fs.c kernel/fs/disk_sched.c \
-               kernel/dev/device.c kernel/memory/pmm.c
+               kernel/dev/device.c kernel/memory/pmm.c kernel/memory/heap.c
 ifeq ($(MODE),verify)
 COMMON_SRCS += kernel/tests/boot_selftest.c kernel/tests/sched_demo.c kernel/tests/prodcons.c
 endif

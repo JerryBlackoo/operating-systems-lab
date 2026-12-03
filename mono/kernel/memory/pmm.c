@@ -14,6 +14,7 @@ static struct phys_mem_range ram = {
 
 /* 1 bit = 1 页，128 MiB / 4 KiB / 8 = 4 KiB 位图，放在内核 BSS 中。 */
 static uint8_t page_bitmap[(PAGE_COUNT + 7) / 8];
+static struct pmm_page_info metadata[PAGE_COUNT];
 static uint64_t free_pages;
 static uint64_t alloc_hint;
 static uint64_t reserved_pages;
@@ -54,11 +55,15 @@ static int page_used(uint64_t index)
 static void page_mark_used(uint64_t index)
 {
     page_bitmap[index / 8] |= (uint8_t)(1u << (index % 8));
+    metadata[index].refs = 1;
+    metadata[index].kind = PMM_PAGE_GENERAL;
 }
 
 static void page_mark_free(uint64_t index)
 {
     page_bitmap[index / 8] &= (uint8_t)~(1u << (index % 8));
+    metadata[index].refs = 0;
+    metadata[index].kind = PMM_PAGE_FREE;
 }
 
 void memory_init(void)
@@ -82,6 +87,10 @@ void memory_init(void)
                          i == full_bytes ? (uint8_t)((1u << tail) - 1u) : 0;
     }
 
+    for (uint64_t i = 0; i < PAGE_COUNT; ++i) {
+        metadata[i].kind = i < reserved_pages ? PMM_PAGE_RESERVED : PMM_PAGE_FREE;
+        metadata[i].refs = 0;
+    }
     free_pages = PAGE_COUNT - reserved_pages;
     alloc_hint = reserved_pages;
 
@@ -235,31 +244,85 @@ done:
     return page;
 }
 
+static int page_index(uint64_t addr, uint64_t *index)
+{
+    if (addr < ram.start || addr >= ram.end || (addr & (PAGE_SIZE - 1)) != 0) {
+        return -1;
+    }
+    *index = (addr - ram.start) / PAGE_SIZE;
+    return 0;
+}
+
+int pmm_page_get(uint64_t addr)
+{
+    uint64_t i;
+    if (page_index(addr, &i) != 0) {
+        return -1;
+    }
+    uint64_t flags = arch_intr_save();
+    int ok = metadata[i].refs != 0 && metadata[i].refs < UINT16_MAX &&
+             metadata[i].kind == PMM_PAGE_GENERAL;
+    if (ok) {
+        metadata[i].refs++;
+    }
+    arch_intr_restore(flags);
+    return ok ? 0 : -1;
+}
+
+int pmm_page_query(uint64_t addr, struct pmm_page_info *out)
+{
+    uint64_t i;
+    if (!out || page_index(addr, &i) != 0) {
+        return -1;
+    }
+    uint64_t flags = arch_intr_save();
+    *out = metadata[i];
+    arch_intr_restore(flags);
+    return 0;
+}
+
+int pmm_page_set_kind(uint64_t addr, enum pmm_page_kind kind)
+{
+    uint64_t i;
+    if ((kind != PMM_PAGE_GENERAL && kind != PMM_PAGE_HEAP) ||
+        page_index(addr, &i) != 0) {
+        return -1;
+    }
+    uint64_t flags = arch_intr_save();
+    int ok = metadata[i].refs == 1;
+    if (ok) {
+        metadata[i].kind = (uint8_t)kind;
+    }
+    arch_intr_restore(flags);
+    return ok ? 0 : -1;
+}
+
 void pmm_free_pages(uint64_t page_addr, uint64_t count)
 {
     uint64_t index, flags;
 
-    if (count == 0 || page_addr < ram.start || page_addr >= ram.end ||
-        (page_addr & (PAGE_SIZE - 1)) != 0) {
+    if (count == 0 || page_index(page_addr, &index) != 0) {
         return;
     }
-    index = (page_addr - ram.start) / PAGE_SIZE;
     flags = arch_intr_save();
     if (index < reserved_pages || count > PAGE_COUNT - index) {
         goto done;
     }
     /* Reject the entire invalid range, including ranges containing a free page. */
     for (uint64_t i = 0; i < count; i++) {
-        if (!page_used(index + i)) {
+        if (metadata[index + i].refs == 0) {
             goto done;
         }
     }
     for (uint64_t i = 0; i < count; i++) {
-        page_mark_free(index + i);
-    }
-    free_pages += count;
-    if (index < alloc_hint) {
-        alloc_hint = index;
+        uint64_t slot = index + i;
+        if (--metadata[slot].refs == 0) {
+            page_mark_free(slot);
+            free_pages++;
+            if (slot < alloc_hint) {
+                alloc_hint = slot;
+            }
+        }
     }
 done:
     arch_intr_restore(flags);

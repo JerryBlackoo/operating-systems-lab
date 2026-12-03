@@ -28,6 +28,7 @@ def verify(args):
     ]
     required = [
         b"[mem] selftest: pages returned", b"[vm] selftest map/unmap ok",
+        b"[verify] heap slab and large allocation lifecycle ok",
         b"[bio] pattern rw ok", b"[sync] prodcons ok count=1000",
         b"[verify] lifecycle rollback ok exec=", b"[verify] mapping ownership and rollback ok",
         b"[verify] semaphore FIFO and handoff ok rounds=4",

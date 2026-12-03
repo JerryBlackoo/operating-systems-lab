@@ -52,6 +52,23 @@ int main(void)
     pmm_free_pages(a, 3);
     pmm_free_pages(b, 3);
 
+    struct pmm_page_info info;
+    assert(pmm_page_query(PHYS_MEM_BASE, &info) == 0 && info.kind == PMM_PAGE_RESERVED);
+    assert(pmm_page_get(PHYS_MEM_BASE) == -1);
+    uint64_t pair = pmm_alloc_pages(2);
+    assert(pair && pmm_page_get(pair) == 0);
+    assert(pmm_page_query(pair, &info) == 0 && info.refs == 2);
+    assert(pmm_page_set_kind(pair, PMM_PAGE_HEAP) == -1);
+    pmm_free_pages(pair, 2);
+    assert(pmm_free_page_count() == pages - 1);
+    assert(pmm_page_get(pair + PAGE_SIZE) == -1);
+    pmm_free_pages(pair, 2); /* invalid second page cannot release the first */
+    assert(pmm_page_query(pair, &info) == 0 && info.refs == 1);
+    assert(pmm_page_set_kind(pair, PMM_PAGE_HEAP) == 0);
+    assert(pmm_page_get(pair) == -1);
+    pmm_free_page(pair);
+    assert(pmm_page_query(pair, &info) == 0 && info.kind == PMM_PAGE_FREE);
+
     irq_enabled = 0;
     uint64_t final_page = pmm_alloc_page();
     assert(final_page >= first && final_page <= last);
