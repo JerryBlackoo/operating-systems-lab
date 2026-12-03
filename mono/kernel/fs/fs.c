@@ -377,8 +377,9 @@ static int split_parent(const char *path, char *parent, char *name)
 static void inode_free(uint32_t ino)
 {
     struct buf *b = bread(INODE_BITMAP_BLOCK);
-    struct fs_inode empty = {0};
+    struct fs_inode empty;
 
+    memset(&empty, 0, sizeof(empty));
     inode_write(ino, &empty);
     b->data[ino / 8] &= (uint8_t)~(1u << (ino % 8));
     bwrite(b);
