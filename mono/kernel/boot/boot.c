@@ -1,6 +1,7 @@
 #include "arch.h"
 #include "clock/clock.h"
 #include "console.h"
+#include "irq/irq.h"
 #include "fs/bio.h"
 #ifdef MONO_ROOT_VIRTIO
 #include "block/virtio_blk.h"
@@ -35,6 +36,7 @@ void kmain(void)
 #endif
 
     /* 尽早安装异常向量，启动阶段的异常也能打印原因，而不是跳到 0 地址。 */
+    irq_init();
     arch_init();
     memory_init();
     vm_init();

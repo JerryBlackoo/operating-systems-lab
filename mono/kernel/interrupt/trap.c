@@ -1,7 +1,7 @@
 #include "arch/riscv/trap.h"
 
 #include "arch/riscv/csr.h"
-#include "clock/clock.h"
+#include "irq/irq.h"
 #include "console.h"
 #include "exception/exception.h"
 #include "mm/trap_vm.h"
@@ -10,7 +10,6 @@
 #include "shared/abi/syscall.h"
 
 #define SCAUSE_INTERRUPT (1UL << 63)
-#define INTERRUPT_S_TIMER 5UL
 
 void trap_init(void)
 {
@@ -62,8 +61,7 @@ void trap_dispatch(struct trap_frame *tf)
     if ((scause & SCAUSE_INTERRUPT) != 0) {
         uint64_t code = scause & ~SCAUSE_INTERRUPT;
 
-        if (code == INTERRUPT_S_TIMER) {
-            clock_handle_interrupt();
+        if (code < 128 && irq_handle((unsigned)code)) {
             if (sched_need_resched() != 0) {
                 sched_clear_need_resched();
                 yield();

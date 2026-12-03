@@ -41,7 +41,17 @@ ROOT_FLAGS := -DMONO_ROOT_VIRTIO=1
 else ifneq ($(ROOTDEV),ram)
 $(error unsupported ROOTDEV=$(ROOTDEV))
 endif
-BUILD_DIR := build/$(ARCH)$(if $(filter-out release,$(MODE)),-$(MODE))$(if $(filter-out rr,$(SCHED)),-$(SCHED))$(if $(filter-out ram,$(ROOTDEV)),-$(ROOTDEV))
+ARM_DCACHE ?= 0
+ifeq ($(ARM_DCACHE),1)
+ifneq ($(ARCH),arm)
+$(error ARM_DCACHE=1 requires ARCH=arm)
+endif
+CACHE_FLAGS := -DMONO_ARM_DCACHE=1
+CACHE_SUFFIX := -dcache
+else ifneq ($(ARM_DCACHE),0)
+$(error ARM_DCACHE must be 0 or 1)
+endif
+BUILD_DIR := build/$(ARCH)$(if $(filter-out release,$(MODE)),-$(MODE))$(if $(filter-out rr,$(SCHED)),-$(SCHED))$(if $(filter-out ram,$(ROOTDEV)),-$(ROOTDEV))$(CACHE_SUFFIX)
 KERNEL := $(BUILD_DIR)/kernel.elf
 VERIFY_LOG ?= $(BUILD_DIR)/verify-boot.log
 ifeq ($(MODE),verify)
@@ -70,9 +80,9 @@ OPT_verify := -O2 -g -DMONO_VERIFY=1 -DMONO_VERIFY_REV=\"$(VERIFY_REV)\"
 WARN_FLAGS := -Wall -Wextra $(if $(filter 1,$(STRICT)),-Werror)
 COMMON_CFLAGS := -ffreestanding -fno-builtin -fno-stack-protector \
                  -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables \
-                 -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) $(ROOT_FLAGS) -DMONO_SCHED_POLICY=$(SCHED_$(SCHED)) -Ikernel -I.
+                 -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) $(ROOT_FLAGS) $(CACHE_FLAGS) -DMONO_SCHED_POLICY=$(SCHED_$(SCHED)) -Ikernel -I.
 
-COMMON_SRCS := kernel/boot/boot.c kernel/lib/string.c kernel/lib/kprintf.c \
+COMMON_SRCS := kernel/boot/boot.c kernel/irq/irq.c kernel/clock/clock.c kernel/lib/string.c kernel/lib/kprintf.c \
                kernel/proc/proc.c kernel/proc/thread.c kernel/proc/sched.c kernel/proc/user.c \
                kernel/sync/sem.c kernel/sync/mutex.c kernel/sync/wait.c kernel/sync/banker.c \
                kernel/syscall/syscall.c kernel/ipc/pipe.c kernel/mm/vm.c kernel/mm/trap_vm.c kernel/mm/uaccess.c kernel/mm/address_space.c kernel/mm/elf.c \
@@ -95,7 +105,7 @@ ARCH_SRCS := kernel/block/virtio_blk.c \
           kernel/arch/riscv/sbi.c \
           kernel/interrupt/trap.c \
           kernel/exception/exception.c \
-          kernel/clock/clock.c
+          kernel/drivers/timer/riscv_sbi.c
 ASM_SRCS := kernel/arch/riscv/boot.S kernel/arch/riscv/trap.S kernel/arch/riscv/switch.S
 USER_ARCH_CFLAGS := --target=riscv64-unknown-elf \
                     -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany
@@ -110,7 +120,8 @@ LDFLAGS_EXTRA :=
 ARCH_SRCS := kernel/arch/arm/vm.c \
           kernel/arch/arm/platform.c \
           kernel/arch/arm/uart.c \
-          kernel/arch/arm/clock.c \
+          kernel/drivers/timer/zynq_timer.c \
+          kernel/drivers/irq/gic.c \
           kernel/arch/arm/irq.c \
           kernel/arch/arm/libgcc.c
 ASM_SRCS := kernel/arch/arm/boot.S kernel/arch/arm/vectors.S kernel/arch/arm/switch.S \
@@ -130,7 +141,7 @@ DEPFLAGS := -MMD -MP
 LDFLAGS := -nostdlib -Wl,-T,$(LDSCRIPT) -Wl,-Map,$(BUILD_DIR)/kernel.map $(LDFLAGS_EXTRA)
 
 USER_CFLAGS := $(USER_ARCH_CFLAGS) -ffreestanding -fno-builtin -fno-pie \
-               -fno-stack-protector -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) $(ROOT_FLAGS) -DMONO_SCHED_POLICY=$(SCHED_$(SCHED)) -I.
+               -fno-stack-protector -nostdlib $(OPT_$(MODE)) $(WARN_FLAGS) $(ROOT_FLAGS) $(CACHE_FLAGS) -DMONO_SCHED_POLICY=$(SCHED_$(SCHED)) -I.
 
 OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SRCS)) \
         $(patsubst %.S,$(BUILD_DIR)/%.o,$(ASM_SRCS)) \
@@ -205,7 +216,7 @@ analyze:
 
 ifeq ($(MODE),verify)
 verify: $(KERNEL)
-	$(PYTHON) tools/verify-boot.py --arch $(ARCH) --policy $(SCHED) --log "$(VERIFY_LOG)" -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
+	$(PYTHON) tools/verify-boot.py --arch $(ARCH) --policy $(SCHED) $(if $(filter 1,$(ARM_DCACHE)),--dcache) --log "$(VERIFY_LOG)" -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
 else
 verify:
 	$(MAKE) MODE=verify ARCH=$(ARCH) verify

@@ -1,5 +1,7 @@
 #include "mm/address_space.h"
 
+#include "arch.h"
+
 #include "lib/kprintf.h"
 #include "lib/string.h"
 #include "memory/heap.h"
@@ -42,6 +44,7 @@ static int map_private(uint64_t pt, uint64_t va, unsigned perm,
     if (size) {
         memcpy((uint8_t *)dest + offset, src, (size_t)size);
     }
+    if (perm & VM_EXEC) arch_sync_executable(page, PAGE_SIZE);
     if (vm_map(pt, va, page, (int)perm) != 0) {
         pmm_free_page(page);
         return -1;
@@ -59,14 +62,6 @@ static void unmap_private(uint64_t pt, uint64_t start, uint64_t end)
             pmm_free_page(pa);
         }
     }
-}
-
-static void sync_instruction_stream(void)
-{
-#ifndef PLATFORM_ZYNQ
-    __asm__ volatile("fence.i" ::: "memory");
-#endif
-    /* ARM invalidates the I-cache at arm_enter_user. */
 }
 
 static int prepare_stack(struct mm_struct *mm, unsigned argc, const char *const *argv)
@@ -136,7 +131,6 @@ struct mm_struct *mm_create(const void *image, uint64_t size, unsigned argc,
         mm_destroy(mm);
         return 0;
     }
-    sync_instruction_stream();
     *error = 0;
     return mm;
 }
@@ -184,7 +178,6 @@ int mm_clone(const struct proc *src, struct proc *dst)
             }
         }
     }
-    sync_instruction_stream();
     return 0;
 }
 

@@ -1,4 +1,5 @@
 #include "arch/arch_vm.h"
+#include "arch.h"
 
 #include "console.h"
 #include "lib/kprintf.h"
@@ -100,8 +101,10 @@ static void map_kernel(uint32_t *l1)
 
 static void clean_range(const void *start, uint32_t len)
 {
-    uint32_t addr = (uint32_t)(uintptr_t)start;
-    uint32_t end = addr + len;
+    if (!len) return;
+    uint32_t raw = (uint32_t)(uintptr_t)start;
+    uint32_t addr = raw & ~31u;
+    uint32_t end = raw + len;
 
     for (; addr < end; addr += 32) {
         __asm__ volatile("mcr p15, 0, %0, c7, c10, 1" ::"r"(addr) : "memory");
@@ -110,11 +113,19 @@ static void clean_range(const void *start, uint32_t len)
     __asm__ volatile("isb");
 }
 
+void arch_sync_executable(uint64_t pa, uint64_t len)
+{
+    clean_range((const void *)(uintptr_t)pa, (uint32_t)len);
+    __asm__ volatile("mcr p15, 0, %0, c7, c5, 0" : : "r"(0u) : "memory");
+    __asm__ volatile("dsb\nisb" ::: "memory");
+}
+
 void arch_vm_init(void)
 {
     kernel_l1 = arm_l1;
     memset(kernel_l1, 0, sizeof(arm_l1));
     map_kernel(kernel_l1);
+    clean_range(kernel_l1, sizeof(arm_l1));
 
     __asm__ volatile("mcr p15, 0, %0, c2, c0, 0" ::"r"((uint32_t)kernel_l1)); /* TTBR0 */
     __asm__ volatile("mcr p15, 0, %0, c2, c0, 2" ::"r"(0u));                 /* TTBCR */
@@ -126,14 +137,20 @@ void arch_vm_init(void)
 
     uint32_t sctlr;
     __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
-    /* 先只开 MMU + I-cache；D-cache 的页表一致性留到后续里程碑。 */
+    /* D-cache is opt-in until a fresh Z7-Lite cache/DMA acceptance test. */
     sctlr |= 1u << 29; /* AFE=1: AP[0] tracks accesses for the Clock policy. */
     sctlr |= (1u << 0) | (1u << 12);
+#ifdef MONO_ARM_DCACHE
+    sctlr |= 1u << 2;
+#endif
     __asm__ volatile("mcr p15, 0, %0, c1, c0, 0" ::"r"(sctlr));
     __asm__ volatile("mcr p15, 0, %0, c8, c7, 0" ::"r"(0u)); /* TLBIALL */
     __asm__ volatile("dsb");
     __asm__ volatile("isb");
     enabled = 1;
+#ifdef MONO_ARM_DCACHE
+    kprintf("[vm] ARM data cache opt-in enabled\n");
+#endif
 
     kprintf("[vm] ARM short-descriptor MMU enabled, L1=");
     console_write_hex((uint64_t)(uintptr_t)kernel_l1);
@@ -155,6 +172,7 @@ uint64_t arch_vm_new(void)
     }
     memset(l1, 0, PAGE_SIZE * 4);
     map_kernel(l1);
+    clean_range(l1, PAGE_SIZE * 4);
     return (uint64_t)(uintptr_t)l1;
 }
 

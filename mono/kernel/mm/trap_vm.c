@@ -1,4 +1,5 @@
 #include "mm/trap_vm.h"
+#include "arch.h"
 #include "mm/address_space.h"
 
 #include "lib/kprintf.h"
@@ -197,16 +198,12 @@ static int cow_write(uint64_t va, uint64_t old, unsigned perm)
         return 0;
     }
     memcpy((void *)(uintptr_t)page, (const void *)(uintptr_t)old, PAGE_SIZE);
+    if (perm & VM_EXEC) arch_sync_executable(page, PAGE_SIZE);
     if (vm_replace_page(current->pagetable, va, old, page, perm | VM_WRITE) != 0) {
         pmm_free_page(page);
         return 0;
     }
     pmm_free_page(old);
-#ifndef PLATFORM_ZYNQ
-    if (perm & VM_EXEC) {
-        __asm__ volatile("fence.i" ::: "memory");
-    }
-#endif
     return 1;
 }
 

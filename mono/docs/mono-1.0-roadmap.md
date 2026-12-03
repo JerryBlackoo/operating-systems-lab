@@ -110,3 +110,9 @@ Verify 覆盖无效 ELF 拒绝、指令页不可写、共享代码、栈 COW、a
 pipe 两端各由一个独立文件对象持有，fork/dup 延长对应端生命周期；512 B 环形缓冲用条件变量阻塞空读/满写，最后写端关闭唤醒读者返回 EOF，最后读端关闭唤醒写者返回 EPIPE。用户指针通过 uaccess，失败的 pipe 创建释放两端。dup2 可把文件或管道接至标准输入/输出/错误；普通终端路径仍保留。
 
 Shell 支持 `ls`、`cd`、单级管道、空格分隔的 `<`/`>`、末尾 `&`、`jobs` 和 `wait`。没有 POSIX job control/进程组、引号转义解释、管道级联或文件追加语义。Verify 通过真实指令 `echo one two > /tmp/piped`、`cat /tmp/piped | wc` 及后台任务，用户态还用超过容量的传输验证背压、EOF 和 EPIPE。
+
+## G28：HAL 与 ARM cache
+
+内核用统一 IRQ 注册/派发、时钟驱动和有序 MMIO。启动顺序为登记表、架构异常/控制器、内存、设备、进程，再开时钟和全局 IRQ。ARM 的 GIC 负责注册路由、claim 与 EOI；RISC-V 暂接 SBI timer，不声称具备 PLIC 外设路由。UART 与 VirtIO 使用同一 MMIO 接口，设备探测按平台后端执行，不假设完整设备树枚举。
+
+ARM 每次更新页表执行 cache clean 和所需 TLB/屏障；新 L1/L2 在交给硬件前刷写。可执行页在装载及复制时同步指令流。仅在 `ARCH=arm ARM_DCACHE=1` 启用数据缓存并单独产物，默认真机镜像仍保持 D-cache 关闭。CI 只验证 QEMU 中此配置能启动、缺页、调度并运行用户程序；真正的缓存与 DMA 一致性必须用 Z7-Lite 验收，不能以 QEMU 代替。

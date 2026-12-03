@@ -3,7 +3,6 @@
 
 #include <stdint.h>
 
-void gic_init(void);
 struct trap_frame;
 int irq_dispatch(const struct trap_frame *frame);
 

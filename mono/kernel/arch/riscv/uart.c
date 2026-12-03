@@ -16,30 +16,18 @@ void console_init(void)
 
 void console_putchar(char c)
 {
-    volatile unsigned char *lsr = (volatile unsigned char *)UART_LSR;
-    volatile unsigned char *thr = (volatile unsigned char *)UART_THR;
-
-    while ((*lsr & UART_LSR_THRE) == 0) {
-    }
-    *thr = (unsigned char)c;
+    while ((mmio_read8(UART_LSR) & UART_LSR_THRE) == 0) {}
+    mmio_write8(UART_THR, (uint8_t)c);
 }
 
 int console_try_getchar(void)
 {
-    volatile unsigned char *lsr = (volatile unsigned char *)UART_LSR;
-    volatile unsigned char *rbr = (volatile unsigned char *)UART_RBR;
-
-    if ((*lsr & UART_LSR_DR) == 0) {
-        return -1;
-    }
-    return (int)(*rbr);
+    return (mmio_read8(UART_LSR) & UART_LSR_DR) ? mmio_read8(UART_RBR) : -1;
 }
 
 int console_rx_ready(void)
 {
-    volatile unsigned char *lsr = (volatile unsigned char *)UART_LSR;
-
-    return (*lsr & UART_LSR_DR) != 0;
+    return (mmio_read8(UART_LSR) & UART_LSR_DR) != 0;
 }
 
 void console_write(const char *s)

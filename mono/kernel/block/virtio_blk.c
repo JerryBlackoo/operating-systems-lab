@@ -1,6 +1,7 @@
 #include "block/virtio_blk.h"
 
 #include "arch/riscv/csr.h"
+#include "arch.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
 
@@ -40,13 +41,12 @@ static int have_flush, read_only, dead;
 
 static uint32_t reg(uint32_t off)
 {
-    return *(volatile uint32_t *)(mmio + off);
+    return mmio_read32(mmio + off);
 }
 
 static void put(uint32_t off, uint32_t value)
 {
-    *(volatile uint32_t *)(mmio + off) = value;
-    __asm__ volatile("fence iorw, iorw" ::: "memory");
+    mmio_write32(mmio + off, value);
 }
 
 static void put_address(uint32_t off, const volatile void *ptr)

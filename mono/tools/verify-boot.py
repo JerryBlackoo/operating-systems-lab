@@ -66,6 +66,8 @@ def verify(args):
         required.append(b"[verify] VirtIO modern MMIO read write flush and bounds ok")
     if not args.release and args.arch == "arm" and args.policy == "rr":
         required.append(b"[verify] ARM timer preempted both CPU-bound users without syscall")
+    if args.dcache:
+        required.append(b"[vm] ARM data cache opt-in enabled")
     cursor = 0
     stage = 0
     failure = "timed out"
@@ -134,6 +136,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", required=True, choices=("riscv", "arm"))
     parser.add_argument("--log", type=Path, required=True)
+    parser.add_argument("--dcache", action="store_true")
     parser.add_argument("--policy", default="rr")
     parser.add_argument("--release", action="store_true", help="Smoke-test a normal boot without verification fixtures")
     parser.add_argument("--timeout", type=float, default=45)
