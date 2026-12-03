@@ -28,6 +28,17 @@ struct fs_super {
 static struct fs_super super;
 static struct file files[FS_MAX_FILES];
 
+/* Filesystem calls are serialized on one core and hold at most two pins.
+ * Invalid data-block numbers are checked before crossing this boundary. */
+static struct buf *fs_bread(uint32_t block)
+{
+    struct buf *b = bread(block);
+    if (b == 0) {
+        panic("[fs] buffer invariant: block %d", (int)block);
+    }
+    return b;
+}
+
 static int bit_test(const uint8_t *map, uint32_t bit)
 {
     return (map[bit / 8] >> (bit % 8)) & 1;
@@ -47,7 +58,7 @@ static void inode_read(uint32_t ino, struct fs_inode *out)
         memset(out, 0, sizeof(*out));
         return;
     }
-    b = bread(INODE_TABLE_BLOCK);
+    b = fs_bread(INODE_TABLE_BLOCK);
     memcpy(out, b->data + ino * sizeof(struct fs_inode), sizeof(*out));
     brelse(b);
 }
@@ -59,7 +70,7 @@ static void inode_write(uint32_t ino, const struct fs_inode *in)
     if (ino >= FS_MAX_INODES) {
         return;
     }
-    b = bread(INODE_TABLE_BLOCK);
+    b = fs_bread(INODE_TABLE_BLOCK);
     memcpy(b->data + ino * sizeof(struct fs_inode), in, sizeof(*in));
     bwrite(b);
     brelse(b);
@@ -67,7 +78,7 @@ static void inode_write(uint32_t ino, const struct fs_inode *in)
 
 static int inode_alloc(int type)
 {
-    struct buf *b = bread(INODE_BITMAP_BLOCK);
+    struct buf *b = fs_bread(INODE_BITMAP_BLOCK);
     int ino = -1;
 
     for (uint32_t i = 0; i < super.ninodes; i++) {
@@ -92,7 +103,7 @@ static int inode_alloc(int type)
 
 static int block_alloc(void)
 {
-    struct buf *b = bread(DATA_BITMAP_BLOCK);
+    struct buf *b = fs_bread(DATA_BITMAP_BLOCK);
     int block = -1;
 
     for (uint32_t i = 0; i < super.nblocks - super.data_start; i++) {
@@ -106,7 +117,7 @@ static int block_alloc(void)
     brelse(b);
 
     if (block >= 0) {
-        struct buf *z = bread((uint32_t)block);
+        struct buf *z = fs_bread((uint32_t)block);
         memset(z->data, 0, BLOCK_SIZE);
         bwrite(z);
         brelse(z);
@@ -122,7 +133,7 @@ static void block_free(uint32_t block)
     if (block < super.data_start || block >= super.nblocks) {
         return;
     }
-    b = bread(DATA_BITMAP_BLOCK);
+    b = fs_bread(DATA_BITMAP_BLOCK);
     bit = block - super.data_start;
     b->data[bit / 8] &= (uint8_t)~(1u << (bit % 8));
     bwrite(b);
@@ -167,7 +178,7 @@ int fs_read(int ino, uint32_t off, void *dst, uint32_t len)
         if (in.direct[block_index] < super.data_start || in.direct[block_index] >= super.nblocks) {
             return done > 0 ? (int)done : -1;
         }
-        struct buf *b = bread(in.direct[block_index]);
+        struct buf *b = fs_bread(in.direct[block_index]);
         memcpy(out + done, b->data + block_off, n);
         brelse(b);
         done += n;
@@ -214,7 +225,7 @@ int fs_write(int ino, uint32_t off, const void *src, uint32_t len)
         if (in.direct[block_index] < super.data_start || in.direct[block_index] >= super.nblocks) {
             break;
         }
-        struct buf *b = bread(in.direct[block_index]);
+        struct buf *b = fs_bread(in.direct[block_index]);
         memcpy(b->data + block_off, input + done, n);
         bwrite(b);
         brelse(b);
@@ -294,6 +305,9 @@ static int dir_add(int dir, const char *name, uint32_t ino)
     struct fs_dirent de;
 
     inode_read((uint32_t)dir, &in);
+    if (in.type != 2 || in.size > FILE_CAPACITY - sizeof(de) || in.size % sizeof(de) != 0) {
+        return -1;
+    }
     memset(&de, 0, sizeof(de));
     strncpy(de.name, name, sizeof(de.name) - 1);
     de.ino = ino;
@@ -376,7 +390,7 @@ static int split_parent(const char *path, char *parent, char *name)
 
 static void inode_free(uint32_t ino)
 {
-    struct buf *b = bread(INODE_BITMAP_BLOCK);
+    struct buf *b = fs_bread(INODE_BITMAP_BLOCK);
     struct fs_inode empty;
 
     memset(&empty, 0, sizeof(empty));
@@ -444,29 +458,29 @@ void fs_init(void)
     super.inode_start = INODE_TABLE_BLOCK;
     super.data_start = DATA_START_BLOCK;
 
-    b = bread(SUPER_BLOCK);
+    b = fs_bread(SUPER_BLOCK);
     memset(b->data, 0, BLOCK_SIZE);
     memcpy(b->data, &super, sizeof(super));
     bwrite(b);
     brelse(b);
 
-    b = bread(INODE_BITMAP_BLOCK);
+    b = fs_bread(INODE_BITMAP_BLOCK);
     memset(b->data, 0, BLOCK_SIZE);
     bwrite(b);
     brelse(b);
 
-    b = bread(DATA_BITMAP_BLOCK);
+    b = fs_bread(DATA_BITMAP_BLOCK);
     memset(b->data, 0, BLOCK_SIZE);
     bwrite(b);
     brelse(b);
 
-    b = bread(INODE_TABLE_BLOCK);
+    b = fs_bread(INODE_TABLE_BLOCK);
     memset(b->data, 0, BLOCK_SIZE);
     bwrite(b);
     brelse(b);
 
     /* root inode */
-    b = bread(INODE_BITMAP_BLOCK);
+    b = fs_bread(INODE_BITMAP_BLOCK);
     bit_set(b->data, 0);
     bwrite(b);
     brelse(b);

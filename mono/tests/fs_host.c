@@ -2,22 +2,72 @@
 #include "fs/fs.h"
 #include <assert.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
 void kprintf(const char *fmt, ...) { (void)fmt; }
+_Noreturn void panic(const char *fmt, ...) { fprintf(stderr, "%s\n", fmt); abort(); }
+
+static unsigned char fill[BLOCK_SIZE * 8];
+
+static void full_disk_regression(void)
+{
+    struct fs_dirent zero;
+    memset(&zero, 0, sizeof(zero));
+    int dir = fs_lookup("/tmp");
+    assert(fs_write(dir, BLOCK_SIZE - sizeof(zero), &zero, sizeof(zero)) == (int)sizeof(zero));
+    memset(fill, 0x43, sizeof(fill));
+    int first = -1;
+    int written = 0;
+    for (int i = 0; i < 40; i++) {
+        char path[20];
+        snprintf(path, sizeof(path), "/fill%02d", i);
+        int node = fs_create(path, 1);
+        assert(node >= 0);
+        if (first < 0) first = node;
+        written = fs_write(node, 0, fill, sizeof(fill));
+        if (written < (int)sizeof(fill)) break;
+    }
+    assert(written > 0 && written < (int)sizeof(fill));
+    for (int i = 0; i < FS_MAX_INODES + 2; i++) assert(fs_create("/tmp/retry", 1) == -1);
+    assert(fs_lookup("/tmp/retry") == -1);
+    unsigned char c;
+    assert(fs_read(first, 0, &c, 1) == 1 && c == 0x43);
+    assert(fs_truncate(first) == 0);
+    int recovered = fs_create("/tmp/retry", 1);
+    assert(recovered >= 0 && fs_lookup("/tmp/retry") == recovered);
+}
 
 int main(void)
 {
     bio_init();
     assert(bread(RAMDISK_BLOCKS) == 0 && bread(UINT32_MAX) == 0);
     struct buf *b = bread(200);
+    assert(bio_misses() == 1 && bio_hits() == 0);
+    struct buf *same = bread(200);
+    assert(same == b && bio_hits() == 1 && bio_misses() == 1);
+    brelse(same);
     b->data[0] = 0x53;
     bwrite(b);
-    for (uint32_t n = 0; n <= NBUF; n++) {
-        assert(bread(n) != 0);
+    struct buf *pinned[NBUF - 1];
+    for (uint32_t n = 0; n < NBUF - 1; n++) {
+        pinned[n] = bread(n);
+        assert(pinned[n] != 0);
     }
-    assert(bread(200)->data[0] == 0x53);
+    assert(bread(NBUF) == 0);
+    for (uint32_t n = 0; n < NBUF - 1; n++) brelse(pinned[n]);
+    for (uint32_t n = NBUF; n < 3 * NBUF; n++) {
+        struct buf *tmp = bread(n);
+        assert(tmp && b->data[0] == 0x53 && b->blockno == 200);
+        brelse(tmp);
+    }
+    brelse(b);
+    for (uint32_t n = 3 * NBUF; n <= 4 * NBUF; n++) brelse(bread(n));
+    assert(bio_writes() == 1);  /* No extra disk copy when a clean cache entry is evicted. */
+    b = bread(200);
+    assert(b && b->data[0] == 0x53);
+    brelse(b);
 
     bio_init();
     fs_init();
@@ -38,6 +88,7 @@ int main(void)
     for (int i = 0; i < 8; i++) assert(data[i] == 0);
     assert(fs_truncate(file) == 0);
     assert(fs_read(file, 0, data, sizeof(data)) == 0);
-    puts("PASS: FS bounds, short write, sparse read, and buffer cache eviction");
+    full_disk_regression();
+    puts("PASS: FS bounds, short write, sparse read, full-disk rollback, and pinned buffer cache");
     return 0;
 }

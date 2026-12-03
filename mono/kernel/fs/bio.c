@@ -8,6 +8,7 @@ static struct buf buffers[NBUF];
 static uint32_t use_clock;
 static uint32_t hit_count;
 static uint32_t miss_count;
+static uint32_t write_count;
 
 static void ramdisk_read(uint32_t blockno, void *dst)
 {
@@ -26,6 +27,7 @@ void bio_init(void)
     use_clock = 1;
     hit_count = 0;
     miss_count = 0;
+    write_count = 0;
 }
 
 static struct buf *find_buf(uint32_t blockno)
@@ -45,6 +47,9 @@ static struct buf *evict_buf(void)
     struct buf *best = 0;
 
     for (int i = 0; i < NBUF; i++) {
+        if (buffers[i].pins != 0) {
+            continue;
+        }
         if (buffers[i].valid == 0) {
             return &buffers[i];
         }
@@ -63,9 +68,14 @@ struct buf *bread(uint32_t blockno)
     struct buf *b = find_buf(blockno);
 
     if (b != 0) {
+        b->pins++;
         return b;
     }
     b = evict_buf();
+    if (b == 0) {
+        return 0;
+    }
+    b->pins = 1;
     b->blockno = blockno;
     b->valid = 1;
     b->last_use = ++use_clock;
@@ -76,14 +86,17 @@ struct buf *bread(uint32_t blockno)
 
 void bwrite(struct buf *b)
 {
-    if (b != 0 && b->valid != 0 && b->blockno < RAMDISK_BLOCKS) {
+    if (b != 0 && b->valid != 0 && b->pins != 0 && b->blockno < RAMDISK_BLOCKS) {
         ramdisk_write(b->blockno, b->data);
+        write_count++;
     }
 }
 
 void brelse(struct buf *b)
 {
-    (void)b;
+    if (b != 0 && b->pins != 0) {
+        b->pins--;
+    }
 }
 
 void bio_selftest(void)
@@ -113,4 +126,9 @@ uint32_t bio_hits(void)
 uint32_t bio_misses(void)
 {
     return miss_count;
+}
+
+uint32_t bio_writes(void)
+{
+    return write_count;
 }

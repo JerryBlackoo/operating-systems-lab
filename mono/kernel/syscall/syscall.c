@@ -445,7 +445,10 @@ static int64_t sys_read(uint64_t fd, uint64_t uva, uint64_t len)
             len = sizeof(buffer);
         }
         int got = fs_read(f->ino, f->off, buffer, (uint32_t)len);
-        if (got <= 0) {
+        if (got < 0) {
+            return OS_EIO;
+        }
+        if (got == 0) {
             return 0;
         }
         /* 先确认整段数据已送达用户空间，再推进偏移；否则拷贝失败会
