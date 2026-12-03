@@ -24,7 +24,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld llvm qemu-system-misc qemu-system-arm opensbi
-      - name: Host allocator regression
+      - name: Host PMM and filesystem regressions
         run: make -C mono ARCH=${{ matrix.arch }} test-host
       - name: Cross-build and verify QEMU boot
         run: make -C mono -j2 ARCH=${{ matrix.arch }} verify

@@ -9,13 +9,13 @@
 
 struct buf {
     int valid;
-    int dirty;
     uint32_t blockno;
     uint32_t last_use;
     uint8_t data[BLOCK_SIZE];
 };
 
 void bio_init(void);
+/* Out-of-range block numbers return NULL. The cache is write-through. */
 struct buf *bread(uint32_t blockno);
 void bwrite(struct buf *b);
 void brelse(struct buf *b);

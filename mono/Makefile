@@ -184,8 +184,15 @@ $(PMM_HOST): tests/pmm_host.c kernel/memory/pmm.c kernel/memory/memory.h Makefil
 	    $(if $(filter arm,$(ARCH)),-DPLATFORM_ZYNQ=1) -Wl,--defsym,__kernel_end=$(PMM_HOST_BASE) \
 	    tests/pmm_host.c kernel/memory/pmm.c -o $@
 
-test-host: $(PMM_HOST)
-	$<
+FS_HOST := build/host/fs
+$(FS_HOST): tests/fs_host.c kernel/fs/fs.c kernel/fs/fs.h kernel/fs/bio.c kernel/fs/bio.h kernel/lib/string.c kernel/lib/string.h Makefile
+	@mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -O2 -fno-builtin -Ikernel \
+	    tests/fs_host.c kernel/fs/fs.c kernel/fs/bio.c kernel/lib/string.c -o $@
+
+test-host: $(PMM_HOST) $(FS_HOST)
+	$(PMM_HOST)
+	$(FS_HOST)
 
 fs-image:
 	$(PYTHON) tools/mkfs.py build/ramdisk.img

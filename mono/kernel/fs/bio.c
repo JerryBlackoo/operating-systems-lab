@@ -42,24 +42,24 @@ static struct buf *find_buf(uint32_t blockno)
 
 static struct buf *evict_buf(void)
 {
-    struct buf *best = &buffers[0];
+    struct buf *best = 0;
 
-    for (int i = 1; i < NBUF; i++) {
+    for (int i = 0; i < NBUF; i++) {
         if (buffers[i].valid == 0) {
             return &buffers[i];
         }
-        if (buffers[i].last_use < best->last_use) {
+        if (best == 0 || (use_clock - buffers[i].last_use) > (use_clock - best->last_use)) {
             best = &buffers[i];
         }
-    }
-    if (best->dirty != 0) {
-        ramdisk_write(best->blockno, best->data);
     }
     return best;
 }
 
 struct buf *bread(uint32_t blockno)
 {
+    if (blockno >= RAMDISK_BLOCKS) {
+        return 0;
+    }
     struct buf *b = find_buf(blockno);
 
     if (b != 0) {
@@ -68,7 +68,6 @@ struct buf *bread(uint32_t blockno)
     b = evict_buf();
     b->blockno = blockno;
     b->valid = 1;
-    b->dirty = 0;
     b->last_use = ++use_clock;
     ramdisk_read(blockno, b->data);
     miss_count++;
@@ -77,8 +76,9 @@ struct buf *bread(uint32_t blockno)
 
 void bwrite(struct buf *b)
 {
-    b->dirty = 1;
-    ramdisk_write(b->blockno, b->data);
+    if (b != 0 && b->valid != 0 && b->blockno < RAMDISK_BLOCKS) {
+        ramdisk_write(b->blockno, b->data);
+    }
 }
 
 void brelse(struct buf *b)

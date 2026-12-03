@@ -10,7 +10,7 @@
 从 `mono/` 运行：
 
 ```sh
-make test-host                         # 物理分配器，RISC-V 内存布局（x86-64 宿主）
+make test-host                         # 物理页、块缓存和文件边界（x86-64 宿主）
 make ARCH=arm test-host                # 同一测试，ARM 内存布局
 make verify                            # RISC-V QEMU：启动、自检、shell、文件系统
 make ARCH=arm verify                   # ARM Zynq QEMU 同样验收

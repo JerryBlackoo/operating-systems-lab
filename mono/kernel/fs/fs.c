@@ -9,6 +9,11 @@
 #define DATA_BITMAP_BLOCK 2
 #define INODE_TABLE_BLOCK 3
 #define DATA_START_BLOCK 4
+#define DIRECT_COUNT 8u
+#define FILE_CAPACITY (DIRECT_COUNT * BLOCK_SIZE)
+
+_Static_assert(FS_MAX_INODES * sizeof(struct fs_inode) <= BLOCK_SIZE, "inode table exceeds its block");
+_Static_assert(DIRECT_COUNT == sizeof(((struct fs_inode *)0)->direct) / sizeof(uint32_t), "direct block count mismatch");
 
 struct fs_super {
     uint32_t magic;
@@ -131,10 +136,13 @@ int fs_read(int ino, uint32_t off, void *dst, uint32_t len)
     uint32_t done = 0;
 
     inode_read((uint32_t)ino, &in);
+    if (in.type == 0 || in.size > FILE_CAPACITY) {
+        return -1;
+    }
     if (off >= in.size) {
         return 0;
     }
-    if (off + len > in.size) {
+    if (len > in.size - off) {
         len = in.size - off;
     }
 
@@ -143,7 +151,7 @@ int fs_read(int ino, uint32_t off, void *dst, uint32_t len)
         uint32_t block_off = (off + done) % BLOCK_SIZE;
         uint32_t n = len - done;
 
-        if (block_index >= 8) {
+        if (block_index >= DIRECT_COUNT) {
             break;
         }
         if (n > BLOCK_SIZE - block_off) {
@@ -155,6 +163,9 @@ int fs_read(int ino, uint32_t off, void *dst, uint32_t len)
             memset(out + done, 0, n);
             done += n;
             continue;
+        }
+        if (in.direct[block_index] < super.data_start || in.direct[block_index] >= super.nblocks) {
+            return done > 0 ? (int)done : -1;
         }
         struct buf *b = bread(in.direct[block_index]);
         memcpy(out + done, b->data + block_off, n);
@@ -172,12 +183,21 @@ int fs_write(int ino, uint32_t off, const void *src, uint32_t len)
     int allocated = 0;
 
     inode_read((uint32_t)ino, &in);
+    if (in.type == 0 || in.size > FILE_CAPACITY) {
+        return -1;
+    }
+    if (off >= FILE_CAPACITY) {
+        return 0;
+    }
+    if (len > FILE_CAPACITY - off) {
+        len = FILE_CAPACITY - off;
+    }
     while (done < len) {
         uint32_t block_index = (off + done) / BLOCK_SIZE;
         uint32_t block_off = (off + done) % BLOCK_SIZE;
         uint32_t n = len - done;
 
-        if (block_index >= 8) {
+        if (block_index >= DIRECT_COUNT) {
             break;
         }
         if (in.direct[block_index] == 0) {
@@ -190,6 +210,9 @@ int fs_write(int ino, uint32_t off, const void *src, uint32_t len)
         }
         if (n > BLOCK_SIZE - block_off) {
             n = BLOCK_SIZE - block_off;
+        }
+        if (in.direct[block_index] < super.data_start || in.direct[block_index] >= super.nblocks) {
+            break;
         }
         struct buf *b = bread(in.direct[block_index]);
         memcpy(b->data + block_off, input + done, n);
@@ -218,7 +241,7 @@ int fs_truncate(int ino)
     if (in.type != 1) {
         return -1;
     }
-    for (int i = 0; i < 8; i++) {
+    for (unsigned i = 0; i < DIRECT_COUNT; i++) {
         if (in.direct[i] != 0) {
             block_free(in.direct[i]);
             in.direct[i] = 0;
@@ -234,7 +257,7 @@ int fs_readdir(int ino, uint32_t index, struct fs_dirent *out)
     struct fs_inode in;
 
     inode_read((uint32_t)ino, &in);
-    if (in.type != 2 || index * sizeof(*out) >= in.size) {
+    if (in.type != 2 || index >= in.size / sizeof(*out)) {
         return -1;
     }
     return fs_read(ino, index * sizeof(*out), out, sizeof(*out)) == (int)sizeof(*out) ? 0 : -1;
@@ -354,7 +377,9 @@ static int split_parent(const char *path, char *parent, char *name)
 static void inode_free(uint32_t ino)
 {
     struct buf *b = bread(INODE_BITMAP_BLOCK);
+    struct fs_inode empty = {0};
 
+    inode_write(ino, &empty);
     b->data[ino / 8] &= (uint8_t)~(1u << (ino % 8));
     bwrite(b);
     brelse(b);
@@ -367,6 +392,9 @@ int fs_create(const char *path, int type)
     int parent_ino;
     int ino;
 
+    if (path == 0 || (type != 1 && type != 2)) {
+        return -1;
+    }
     ino = fs_lookup(path);
     if (ino >= 0) {
         struct fs_inode existing;
