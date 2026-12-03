@@ -439,6 +439,46 @@ static void stress_fork(void)
 }
 #endif
 
+static void gpio_info(void)
+{
+    long fd = os_open("/dev/fpga0", OS_O_RDONLY);
+    struct os_fpga_gpio_state state;
+    if (fd < 0 || os_read((int)fd, &state, sizeof(state)) != sizeof(state)) {
+        if (fd >= 0) (void)os_close((int)fd);
+        os_puts("gpio: unavailable\n");
+        return;
+    }
+    (void)os_close((int)fd);
+    os_puts("gpio: data=");
+    put_uint(state.value);
+    os_puts(" irq_events=");
+    put_uint(state.irq_events);
+    os_putchar('\n');
+}
+
+static void dma_test(void)
+{
+    long fd = os_open("/dev/fpgadma0", OS_O_RDWR);
+    if (fd < 0) {
+        os_puts("dma_test: unavailable\n");
+        return;
+    }
+    char src[128], dst[128];
+    int ok = 1;
+    for (unsigned n = 4; n <= 128; n <<= 1) {
+        for (unsigned i = 0; i < n; ++i) src[i] = (char)((i * 17u) ^ n);
+        if (os_write((int)fd, src, n) != (long)n ||
+            os_read((int)fd, dst, sizeof(dst)) != (long)n) {
+            ok = 0;
+            break;
+        }
+        for (unsigned i = 0; i < n; ++i) ok &= src[i] == dst[i];
+        if (!ok) break;
+    }
+    (void)os_close((int)fd);
+    os_puts(ok ? "dma_test: six loopback lengths passed\n" : "dma_test: FAILED\n");
+}
+
 int main(void)
 {
     char line[128];
@@ -598,6 +638,10 @@ int main(void)
         } else if (os_strcmp(cmd, "stress") == 0) {
             stress_fork();
 #endif
+        } else if (os_strcmp(cmd, "gpio") == 0) {
+            gpio_info();
+        } else if (os_strcmp(cmd, "dma_test") == 0) {
+            dma_test();
         } else if (os_strcmp(cmd, "sync") == 0) {
             os_puts(os_sync() == 0 ? "sync: ok\n" : "sync: failed\n");
         } else if (os_strcmp(cmd, "write") == 0) {

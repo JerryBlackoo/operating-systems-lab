@@ -28,6 +28,17 @@ class CheckerTests(unittest.TestCase):
     def test_valid_contract_fixture(self):
         self.assertEqual(board.check(LOG.replace("\n", "\r\n"), REV), [])
 
+    def test_fpga_checks_input_change_irq_count_and_dma(self):
+        fpga = "gpio: data=0 irq_events=1\ngpio: data=1 irq_events=2\ndma_test: six loopback lengths passed\n"
+        self.assertEqual(board.check(LOG + fpga, REV, fpga=True), [])
+        self.assertTrue(board.check(LOG + fpga.replace("irq_events=2", "irq_events=1"), REV, fpga=True))
+        self.assertTrue(board.check(LOG + fpga, REV, fpga=True, dcache=True))
+
+    def test_sd_does_not_imply_media_reboot_evidence(self):
+        self.assertTrue(board.check(LOG, REV, sd=True))
+        extra = "[sdhci] initialized Zynq SD0 (PIO)\n[fs] mounted existing OSFS v2\nsync: ok\n"
+        self.assertEqual(board.check(LOG + extra, REV, sd=True), [])
+
     def test_no_reuse_or_qemu(self):
         for bad in (LOG[LOG.index("[boot]"):], LOG.replace(REV, "111111111111"), LOG + f"[verify] revision={REV}\n"):
             self.assertTrue(board.check(bad, REV))

@@ -23,34 +23,12 @@ make ARCH=arm verify                   # ARM Zynq QEMU 同样验收
 
 ## 当前状态
 
-已实现（两架构共用，另有说明除外）：
-
-- 启动入口、启动栈、BSS 清零、链接脚本
-- 轮询式串口控制台；10 ms 时钟中断
-- 物理内存位图分配器（4 KiB 页）
-- RISC-V Sv39 页表：内核恒等映射 + 每进程用户页表
-- ARM 短描述符 MMU：DDR/UART/GIC 用 1 MiB 段映射；支持 4 KiB L2 小页（`vm_selftest` 已验证），用户区仍用 1 MiB 段
-- 系统调用 ABI：`write/read/exit/getpid/yield/fork/exec/sbrk/open/close/mkdir/ps`
-- 用户态 flat 镜像：`hello`、`forktest`、`faulttest`、`init`、`sh`
-- ARM 用户态 `hello`、`fork`、`exec` 与 shell 经 SVC 跑通（1 MiB 段映射）
-- PCB、内核线程、时间片轮转调度（RISC-V 时钟抢占；ARM 安全点让出）
-- 信号量、互斥量、生产者-消费者（1000 次）、银行家算法自检
-- 请求分页、按需零页、FIFO 驱逐、RAM 交换区（RISC-V）
-- 块缓冲层（16 个 4 KiB 缓冲区）、1 MiB RAM 盘
-- 简易文件系统：superblock、inode、位图、根目录、`/motd`
-- 设备开关表：`/dev/null`、`/dev/zero`
-- 磁盘 SCAN 调度自检
-- init + 最小 shell：`help`、`ps`、`cat`、`echo`、`fork_test`、`mkdir`、`exit`
-- Z7-Lite SD/U-Boot 启动文档与部署脚本（默认 dry-run）
-
-尚未实现或未验证：
-
-- **ARM 缺页**：ARM 用户态已支持 `hello/fork/exec/shell`，但未接入按需分页/缺页处理
-- **ARM 完整抢占**：定时器只置 `need_resched`，在长循环的安全点由 `sched_check()` 让出；IRQ 不做完整 trap frame 切换
-- ARM D-cache 仍关闭，页表一致性留待后续
-- COW、间接块、文件删除/截断、权限、ext4、日志
-- SMP、网络协议栈、设备树解析、完整 POSIX
-- **当前多 Goal 内核尚未重新在 Z7-Lite 实板验证**；实板证据是 G1 之前的基线内核
+- 两架构：4 KiB 用户 VMA、带 Guard 的 NX 栈、ELF32/64 分段 W^X、按需分页和 COW、Clock 与 RAM swap。
+- 调度：O(1) RR 就绪队列为默认；替代策略供实验。RISC-V 与 ARM 支持用户态时钟抢占，ARM 内核仍走安全点。
+- 文件与用户态：OSFS v2、间接块、VFS 与 devfs、相对路径、waitpid、Pipe、Shell 重定向与前后台任务。RAM 根自带 /bin/hello、/bin/memtest、/bin/forktest。
+- 块设备：RAM Disk、RISC-V VirtIO MMIO、ARM Zynq SD0 PIO。持久根配置只挂载已有 OSFS v2，不会重新格式化损坏或未知镜像。
+- 可选 Zynq GPIO、AXI DMA，以及 D-cache 验证构建。**未完成新镜像的 Z7-Lite 物理验收，不能视为 Release 1.0。** QEMU 检查和交叉构建不证明板载 PL 中断、物理卡或 DMA 一致性。
+- 暂不含 SMP、网络协议栈、完整设备树、POSIX job control 或 redo journal；见 [各 Goal 的验收边界](docs/mono-1.0-roadmap.md)。
 
 ## 环境要求
 
@@ -63,7 +41,7 @@ make ARCH=arm verify                   # ARM Zynq QEMU 同样验收
 | `qemu-system-riscv64` | 运行 RISC-V 版本 |
 | `qemu-system-arm` | 运行 ARM/Zynq 版本 |
 | `llvm-objcopy` | 生成 ARM `kernel.bin` |
-| `python3` | 可选：`tools/mkfs.py` 生成离线 RAM 盘镜像（内核启动时在内存中格式化，不读取该文件） |
+| `python3` | 生成 OSFS v2 磁盘镜像和运行验证脚本 |
 
 Ubuntu/Debian：
 
@@ -77,14 +55,13 @@ sudo apt install qemu-system-misc qemu-system-arm lld llvm
 make                 # RISC-V，产物 build/riscv/kernel.elf
 make ARCH=arm        # ARM/Zynq，产物 build/arm/kernel.elf
 make ARCH=arm bin    # 额外生成 build/arm/kernel.bin（U-Boot 可加载）
-make fs-image        # 可选：生成离线镜像 build/ramdisk.img（内核不挂载）
+make fs-image        # 可选：生成新 OSFS v2 镜像 build/ramdisk.img（不会覆盖旧文件）
 make clean
 ```
 
 `tools/build.sh [riscv|arm|clean]` 是 Makefile 的薄封装。
 
-`make fs-image` 生成的 `build/ramdisk.img` 是供检查的离线布局镜像；内核启动时在
-内存中格式化自己的 RAM 盘（内容与 `userland/motd.txt` 一致），不读取该文件。
+默认 Ramdisk 构建仍直接在内存里初始化根文件系统。持久根分别用 `make ARCH=riscv ROOTDEV=virtio` 或 `make ARCH=arm ROOTDEV=sd`，需挂载已经格式化的镜像；`make ARCH=<arch> verify-persist` 使用临时盘做完整重启读回测试。板型、LBA 和 PL 配置要求见 [Z7-Lite GPIO、SD 与 DMA 验收](docs/z7-lite-fpga-gpio.md)。
 
 ## 运行
 

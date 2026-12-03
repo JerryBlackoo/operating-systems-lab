@@ -22,3 +22,5 @@ make -C mono ARCH=arm MODE=verify FPGA_DEMO=zynq-gpio \
 `FPGA_DMA=zynq FPGA_DMA_BASE=<Vivado 实际地址>` 启用独立 `/dev/fpgadma0`，默认关闭。按 [AMD PG021 的 Direct Register Mode](https://docs.amd.com/r/en-US/pg021_axi_dma/Direct-Register-Mode-Simple-DMA) 配置 simple DMA（禁用 SG）、32 位 AXI 地址、MM2S 到 S2MM 的 AXI Stream loopback，连接能访问 PS DDR 的口；链路需传递 TLAST/TKEEP、时钟和复位。默认只做轮询完成，不使用 DMA IRQ，也不编造物理 DMA 结果。驱动拒绝已开启 PL310 的环境，以免仅维护 L1 却错误声称外层一致。使用两页内核独占的 bounce buffer，TX clean，RX 先 clean/invalidate、结束再 invalidate；用户不能提交物理地址。长度 4–128 B，必须是 4 的倍数。写入成功后同一个进程可一次性读回；错误或超时不公开部分结果，复位失败会禁用设备并保留 DMA 页。
 
 CI 中 `FPGA_DMA=mock` 经真实系统调用验证缓冲、错误和回环逻辑；CI 交叉构建参考地址的实板镜像，但不能只凭镜像名烧写到另一套 PL。真机验收应先测 D-cache 关闭回环、再测 L1 D-cache 打开回环；用多组图案和边界长度重复比对，并记录 SD/U-Boot 启动、GPIO 外部中断、DMA 结果与修订号。
+
+专用镜像进入 Shell 后，先执行 `gpio`，改变实际输入后再次执行，记录值与 IRQ 计数；再执行 `dma_test`，比对 4、8、16、32、64、128 B 图案。使用 `tools/check-board-log.py serial.log --revision <rev> --fpga` 检查串口证据；使用带 D-cache 的镜像时加 `--dcache`。原生 SD 另取启动、`sync` 和重启后的读回日志；`--sd` 只验证前两者，重启需两份实际串口记录。
