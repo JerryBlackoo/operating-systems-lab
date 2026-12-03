@@ -75,7 +75,7 @@ COMMON_CFLAGS := -ffreestanding -fno-builtin -fno-stack-protector \
 COMMON_SRCS := kernel/boot/boot.c kernel/lib/string.c kernel/lib/kprintf.c \
                kernel/proc/proc.c kernel/proc/thread.c kernel/proc/sched.c kernel/proc/user.c \
                kernel/sync/sem.c kernel/sync/mutex.c kernel/sync/wait.c kernel/sync/banker.c \
-               kernel/syscall/syscall.c kernel/mm/vm.c kernel/mm/trap_vm.c kernel/mm/uaccess.c kernel/mm/address_space.c kernel/mm/elf.c \
+               kernel/syscall/syscall.c kernel/ipc/pipe.c kernel/mm/vm.c kernel/mm/trap_vm.c kernel/mm/uaccess.c kernel/mm/address_space.c kernel/mm/elf.c \
                kernel/block/block.c kernel/block/ramdisk.c \
                kernel/fs/bio.c kernel/fs/fs.c kernel/fs/vfs.c kernel/fs/disk_sched.c \
                kernel/dev/device.c kernel/memory/pmm.c kernel/memory/heap.c

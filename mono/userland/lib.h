@@ -106,6 +106,10 @@ static inline long os_rename(const char *from, const char *to)
 { return os_syscall3(OS_SYS_RENAME, (long)from, (long)to, 0); }
 static inline long os_dup(int fd)
 { return os_syscall3(OS_SYS_DUP, fd, 0, 0); }
+static inline long os_dup2(int old, int newfd)
+{ return os_syscall3(OS_SYS_DUP2, old, newfd, 0); }
+static inline long os_pipe(int32_t files[2])
+{ return os_syscall3(OS_SYS_PIPE, (long)files, 0, 0); }
 static inline long os_lseek(int fd, long off, unsigned how)
 { return os_syscall3(OS_SYS_LSEEK, fd, off, how); }
 static inline long os_getdents(int fd, struct os_dirent *out, unsigned long len)

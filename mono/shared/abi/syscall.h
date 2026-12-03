@@ -36,6 +36,8 @@ enum {
     OS_SYS_CHDIR = 0x0018,
     OS_SYS_CHMOD = 0x0019,
     OS_SYS_SYNC  = 0x001a,
+    OS_SYS_PIPE  = 0x001b,
+    OS_SYS_DUP2  = 0x001c,
     OS_SYS_VERIFY_IRQ_PREEMPTIONS = 0x7ff0,
 };
 
@@ -53,6 +55,7 @@ enum {
     OS_ECHILD = -10,
     OS_EBUSY = -11,
     OS_ENOEXEC = -12,
+    OS_EPIPE = -13,
 };
 
 enum { OS_WNOHANG = 1 };

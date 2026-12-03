@@ -25,6 +25,8 @@ struct fs_dirent {
     uint32_t ino;
 };
 
+struct pipe;
+
 struct file {
     int used;
     int refs;           /* fork 后父子进程共享同一个打开文件 */
@@ -33,6 +35,8 @@ struct file {
     int dev;            /* 0 = FS, 1 = null, 2 = zero */
     uint32_t off;
     int flags;
+    struct pipe *pipe;
+    int pipe_write_end;
 };
 
 void fs_init(void); /* explicitly format the volatile RAM root */

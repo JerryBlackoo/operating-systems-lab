@@ -104,3 +104,9 @@ OSFS v2 每 inode 有八个直接块和一个间接块，同时支持稀疏内�
 两架构共享静态 ET_EXEC 解析器；按架构校验 ELF class/machine、表格范围、对齐、PT_LOAD 区间、入口与权限。拒绝动态链接、重叠页、可写且可执行的段与截断镜像。链接脚本独立生成 RX、R、RW 段，零填 BSS，用户栈 NX 并保持 16 字节对齐。exec 在旧地址空间内拷贝至多 8 个参数，再构造新页表与 argc/argv，成功后才切换；失败保留旧进程和文件描述符。原 init/sh 以内嵌 ELF 启动，RAM 根另外安装 /bin/hello、/bin/memtest 和 /bin/forktest 供文件执行；持久盘不自动改写 /bin。
 
 Verify 覆盖无效 ELF 拒绝、指令页不可写、共享代码、栈 COW、argv、已初始化数据与 BSS；用真实文件执行 /bin/hello 并等待预期退出状态。不支持共享库、动态段、ASLR 或通用 POSIX exec 语义。
+
+## G27：Pipe、重定向与前后台任务
+
+pipe 两端各由一个独立文件对象持有，fork/dup 延长对应端生命周期；512 B 环形缓冲用条件变量阻塞空读/满写，最后写端关闭唤醒读者返回 EOF，最后读端关闭唤醒写者返回 EPIPE。用户指针通过 uaccess，失败的 pipe 创建释放两端。dup2 可把文件或管道接至标准输入/输出/错误；普通终端路径仍保留。
+
+Shell 支持 `ls`、`cd`、单级管道、空格分隔的 `<`/`>`、末尾 `&`、`jobs` 和 `wait`。没有 POSIX job control/进程组、引号转义解释、管道级联或文件追加语义。Verify 通过真实指令 `echo one two > /tmp/piped`、`cat /tmp/piped | wc` 及后台任务，用户态还用超过容量的传输验证背压、EOF 和 EPIPE。

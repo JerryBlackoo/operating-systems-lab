@@ -25,7 +25,11 @@ def verify(args):
         (b"commands: help ps cat echo fork_test mkdir exit", b"cat /motd\n"),
         (b"Welcome to operating-systems-lab", b"mkdir /smoke-dir\n"),
         (b"mkdir: ok", b"fork_test\n"),
-        (b"fork_test: child", None),
+        (b"fork_test: waitpid returned exit status 23", b"echo one two > /tmp/piped\n"),
+        (b"sh> ", b"cat /tmp/piped | wc\n"),
+        (b"wc: 2 words", b"echo background &\n"),
+        (b"job started", b"wait\n"),
+        (b"jobs: waited", None),
     ]
     required = [
         b"[mem] selftest: pages returned", b"[vm] selftest map/unmap ok",
@@ -37,6 +41,7 @@ def verify(args):
         b"[verify] orphan adopted and reaped by init shell",
         b"[verify] COW references and copy_to_user isolation ok",
         b"[bio] pattern rw ok",
+        b"[verify] pipe backpressure EOF and closed-reader errors ok",
         b"[verify] ELF rejected invalid file and ran /bin/hello with argv",
         b"[elf] file executable received argv and writable data",
         b"[verify] VFS relative paths permissions devfs and shared descriptors ok", b"[sync] prodcons ok count=1000",
@@ -47,7 +52,7 @@ def verify(args):
         b"[verify] timer queue worker-a slept at least 3 ticks",
         b"[verify] timer queue worker-b slept at least 3 ticks",
         b"[verify] scheduler worker-a dispatches=", b"[verify] scheduler worker-b dispatches=",
-        b"fork_test: parent", b"fork_test: waitpid returned exit status 23",
+        b"fork_test: child", b"fork_test: parent", b"fork_test: waitpid returned exit status 23",
         b"[verify] user copy permissions and cross-page isolation ok",
         b"[verify] syscall bad pointers rejected without consuming file data",
     ]
@@ -56,7 +61,7 @@ def verify(args):
                          b"[verify] syscall copy into swapped heap ok",
                          b"[verify] indexed swap ok heap_pages=52 lookups_per_swapin=1"))
     if args.release:
-        required = [b"[boot] arch: ", b"fork_test: parent", b"fork_test: waitpid returned exit status 23"]
+        required = [b"[boot] arch: ", b"fork_test: child", b"fork_test: parent", b"fork_test: waitpid returned exit status 23"]
     if not args.release and args.arch == "riscv":
         required.append(b"[verify] VirtIO modern MMIO read write flush and bounds ok")
     if not args.release and args.arch == "arm" and args.policy == "rr":

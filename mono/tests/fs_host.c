@@ -9,6 +9,9 @@
 void kprintf(const char *fmt, ...) { (void)fmt; }
 _Noreturn void panic(const char *fmt, ...) { fprintf(stderr, "%s\n", fmt); abort(); }
 
+struct pipe;
+void pipe_close(struct pipe *p, int write_end) { (void)p; (void)write_end; abort(); }
+
 uint64_t arch_intr_save(void) { return 1; }
 void arch_intr_restore(uint64_t flags) { (void)flags; }
 

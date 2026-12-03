@@ -1,6 +1,7 @@
 #include "fs/fs.h"
 
 #include "fs/bio.h"
+#include "ipc/pipe.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
 #include "shared/abi/syscall.h"
@@ -957,7 +958,7 @@ int fs_chmod(int ino, unsigned mode)
 int fs_inode_open(int ino)
 {
     for (unsigned i = 0; i < FS_MAX_FILES; ++i) {
-        if (files[i].used && !files[i].devfs && files[i].ino == ino) {
+        if (files[i].used && !files[i].pipe && !files[i].devfs && files[i].ino == ino) {
             return 1;
         }
     }
@@ -972,7 +973,9 @@ void fs_file_free(struct file *f)
     if (--f->refs <= 0) {
         f->used = 0;
         f->refs = 0;
-        if (!f->devfs && !fs_inode_open(f->ino)) {
+        if (f->pipe) {
+            pipe_close(f->pipe, f->pipe_write_end);
+        } else if (!f->devfs && !fs_inode_open(f->ino)) {
             fs_reclaim_unlinked(f->ino);
         }
     }

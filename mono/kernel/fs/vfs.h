@@ -6,6 +6,8 @@
 
 #define VFS_PATH_MAX 128
 #define VFS_MAX_FD 8
+#define FD_UNUSED (-1)
+#define FD_CLOSED_STDIO (-2)
 
 struct mount;
 struct vpath { const struct mount *mnt; int ino; };

@@ -3,6 +3,7 @@
 #include "console.h"
 #include "dev/device.h"
 #include "fs/fs.h"
+#include "ipc/pipe.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
 #include "memory/memory.h"
@@ -137,7 +138,7 @@ static int64_t sys_sbrk(int64_t delta)
 
 static struct file *fd_file(uint64_t fd)
 {
-    if (fd < 3 || fd >= VFS_MAX_FD || current->fds.slots[fd] <= 0) {
+    if (fd >= VFS_MAX_FD || current->fds.slots[fd] <= 0) {
         return 0;
     }
     int index = current->fds.slots[fd] - 1;
@@ -184,13 +185,11 @@ static int64_t sys_open(uint64_t uva_path, uint64_t flags)
 
 static int64_t sys_close(uint64_t fd)
 {
+    if (fd >= VFS_MAX_FD) return OS_EBADF;
     struct file *f = fd_file(fd);
-
-    if (f == 0) {
-        return OS_EBADF;
-    }
-    fs_file_free(f);
-    current->fds.slots[fd] = -1;
+    if (!f && (fd >= 3 || current->fds.slots[fd] == FD_CLOSED_STDIO)) return OS_EBADF;
+    current->fds.slots[fd] = fd < 3 ? FD_CLOSED_STDIO : FD_UNUSED;
+    if (f) fs_file_free(f);
     return 0;
 }
 
@@ -202,14 +201,27 @@ static int64_t sys_write(uint64_t fd, uint64_t uva, uint64_t len)
     if (!user_range_valid(uva, len)) {
         return OS_EFAULT;
     }
-    if (fd >= 3) {
-        struct file *f = fd_file(fd);
+    struct file *f = fd_file(fd);
+    if (fd >= 3 || f) {
         if (f == 0) {
             return OS_EBADF;
         }
         /* 按 open 模式拒绝写只读 fd（stdio 的 0/1/2 不经过这里）。 */
         if ((f->flags & 3) != OS_O_WRONLY && (f->flags & 3) != OS_O_RDWR) {
             return OS_EBADF;
+        }
+        if (f->pipe) {
+            while (done < len) {
+                uint64_t n = len - done;
+                if (n > sizeof(buffer)) n = sizeof(buffer);
+                if (copy_from_user(current->pagetable, buffer, uva + done, n) != 0)
+                    return done ? (int64_t)done : OS_EFAULT;
+                int wrote = pipe_write(f->pipe, buffer, (uint32_t)n);
+                if (wrote <= 0) return done ? (int64_t)done : wrote;
+                done += (uint64_t)wrote;
+                if ((uint64_t)wrote < n) return (int64_t)done;
+            }
+            return (int64_t)done;
         }
         if (f->dev != 0) {
             /* 设备文件统一走 devsw；先拷入内核缓冲，再交给驱动。 */
@@ -262,7 +274,7 @@ static int64_t sys_write(uint64_t fd, uint64_t uva, uint64_t len)
         return (int64_t)len;
     }
 
-    if (fd != 1 && fd != 2) {
+    if ((fd != 1 && fd != 2) || current->fds.slots[fd] == FD_CLOSED_STDIO) {
         return OS_EBADF;
     }
     while (done < len) {
@@ -292,14 +304,22 @@ static int64_t sys_read(uint64_t fd, uint64_t uva, uint64_t len)
     if (!user_range_valid(uva, len)) {
         return OS_EFAULT;
     }
-    if (fd >= 3) {
-        struct file *f = fd_file(fd);
+    struct file *f = fd_file(fd);
+    if (fd >= 3 || f) {
         if (f == 0) {
             return OS_EBADF;
         }
         /* 按 open 模式拒绝读只写 fd。 */
         if ((f->flags & 3) != OS_O_RDONLY && (f->flags & 3) != OS_O_RDWR) {
             return OS_EBADF;
+        }
+        if (f->pipe) {
+            uint64_t cap = len < sizeof(buffer) ? len : sizeof(buffer);
+            if (vm_check_access(current->pagetable, uva, cap, VM_WRITE) != 0) return OS_EFAULT;
+            int got = pipe_read(f->pipe, buffer, (uint32_t)cap);
+            if (got > 0 && copy_to_user(current->pagetable, uva, buffer, (uint64_t)got) != 0)
+                return OS_EFAULT;
+            return got;
         }
         if (f->dev != 0) {
             uint64_t n = len;
@@ -357,7 +377,7 @@ static int64_t sys_read(uint64_t fd, uint64_t uva, uint64_t len)
         return got;
     }
 
-    if (fd != 0) {
+    if (fd != 0 || current->fds.slots[0] == FD_CLOSED_STDIO) {
         return OS_EBADF;
     }
     /* 一次 read 必须吃掉整行：缓冲区满后继续消费到换行，只做截断，
@@ -441,12 +461,58 @@ static int64_t sys_dup(uint64_t old)
     return new;
 }
 
+static int64_t sys_dup2(uint64_t from, uint64_t to)
+{
+    if (to >= VFS_MAX_FD) return OS_EBADF;
+    struct file *f = fd_file(from);
+    if (!f) return OS_EBADF; /* only installed file/pipe objects can be duplicated */
+    if (from == to) return (int64_t)to;
+    fs_file_dup(f);
+    (void)sys_close(to);
+    current->fds.slots[to] = fs_file_index(f) + 1;
+    return (int64_t)to;
+}
+
+static int64_t sys_pipe(uint64_t uva)
+{
+    int32_t ends[2];
+    if (vm_check_access(current->pagetable, uva, sizeof(ends), VM_WRITE) != 0) return OS_EFAULT;
+    ends[0] = next_fd();
+    if (ends[0] < 0) return OS_EBADF;
+    struct file *reader = fs_file_alloc(), *writer = fs_file_alloc();
+    if (!reader || !writer) {
+        fs_file_free(reader); fs_file_free(writer);
+        return OS_ENOMEM;
+    }
+    current->fds.slots[ends[0]] = fs_file_index(reader) + 1;
+    ends[1] = next_fd();
+    if (ends[1] < 0) {
+        (void)sys_close(ends[0]); fs_file_free(writer);
+        return OS_EBADF;
+    }
+    struct pipe *p = pipe_create();
+    if (!p) {
+        (void)sys_close(ends[0]); fs_file_free(writer);
+        return OS_ENOMEM;
+    }
+    reader->pipe = writer->pipe = p;
+    reader->flags = OS_O_RDONLY;
+    writer->flags = OS_O_WRONLY;
+    writer->pipe_write_end = 1;
+    current->fds.slots[ends[1]] = fs_file_index(writer) + 1;
+    if (copy_to_user(current->pagetable, uva, ends, sizeof(ends)) != 0) {
+        (void)sys_close(ends[0]); (void)sys_close(ends[1]);
+        return OS_EFAULT;
+    }
+    return 0;
+}
+
 static int64_t sys_lseek(uint64_t fd, int64_t offset, uint64_t how)
 {
     struct file *f = fd_file(fd);
     if (!f) return OS_EBADF;
     struct fs_inode in;
-    if (f->devfs || fs_node(f->ino, &in) != 0 || in.type != OS_FT_REG) return OS_EINVAL;
+    if (f->pipe || f->devfs || fs_node(f->ino, &in) != 0 || in.type != OS_FT_REG) return OS_EINVAL;
     int64_t base;
     switch (how) {
     case OS_SEEK_SET: base = 0; break;
@@ -527,7 +593,7 @@ void proc_exit_cleanup(void)
     console_waiter_remove(current);
 
     /* 归还该进程占用的文件表槽位，避免退出时泄漏。 */
-    for (int fd = 3; fd < VFS_MAX_FD; fd++) {
+    for (int fd = 0; fd < VFS_MAX_FD; fd++) {
         if (current->fds.slots[fd] > 0) {
             struct file *f = fd_file((uint64_t)fd);
             if (f != 0) {
@@ -576,6 +642,10 @@ int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
     case OS_SYS_MKDIR: case OS_SYS_STAT: case OS_SYS_CHDIR: case OS_SYS_CHMOD:
     case OS_SYS_UNLINK: case OS_SYS_RMDIR: case OS_SYS_RENAME:
         return sys_path(nr, a0, a1);
+    case OS_SYS_PIPE:
+        return sys_pipe(a0);
+    case OS_SYS_DUP2:
+        return sys_dup2(a0, a1);
     case OS_SYS_DUP:
         return sys_dup(a0);
     case OS_SYS_SYNC:

@@ -221,7 +221,7 @@ int vfs_rename(struct vpath cwd, const char *from, const char *to)
 
 int vfs_readdir(struct file *f, struct os_dirent *out)
 {
-    if (f->dev || (!f->devfs && !fs_is_dir(f->ino))) return OS_EINVAL;
+    if (f->pipe || f->dev || (!f->devfs && !fs_is_dir(f->ino))) return OS_EINVAL;
     memset(out, 0, sizeof(*out));
     if (f->devfs) {
         unsigned dev = f->off + 1;

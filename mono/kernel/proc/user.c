@@ -19,11 +19,12 @@
 /* fork 时子进程继承父进程的 fd 槽位；打开文件由 refs 共享。 */
 static void proc_fd_copy(struct proc *child, struct proc *parent)
 {
-    for (int fd = 3; fd < VFS_MAX_FD; fd++) {
+    for (int fd = 0; fd < VFS_MAX_FD; fd++) {
         int slot = parent->fds.slots[fd];
         struct file *f;
 
         if (slot <= 0) {
+            child->fds.slots[fd] = slot;
             continue;
         }
         f = fs_file_at(slot - 1);
