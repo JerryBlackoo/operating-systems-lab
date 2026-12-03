@@ -7,6 +7,7 @@ import re
 import selectors
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -53,6 +54,8 @@ def verify(args):
                          b"[verify] indexed swap ok heap_pages=52 lookups_per_swapin=1"))
     if args.release:
         required = [b"[boot] arch: ", b"fork_test: parent", b"fork_test: waitpid returned exit status 23"]
+    if not args.release and args.arch == "riscv":
+        required.append(b"[verify] VirtIO modern MMIO read write flush and bounds ok")
     if not args.release and args.arch == "arm" and args.policy == "rr":
         required.append(b"[verify] ARM timer preempted both CPU-bound users without syscall")
     cursor = 0
@@ -129,7 +132,21 @@ def main():
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     try:
-        return verify(args)
+        if args.arch != "riscv" or args.release:
+            return verify(args)
+        # Never write to a user-provided image in Verify mode. The only
+        # accepted block device for this fixture is an isolated temporary
+        # image; the kernel refuses multiple VirtIO block devices.
+        with tempfile.TemporaryDirectory(prefix="mono-virtio-") as directory:
+            disk = Path(directory) / "fixture.img"
+            with disk.open("wb") as f:
+                f.truncate(2 * 1024 * 1024)
+            args.command.extend([
+                "-snapshot", "-global", "virtio-mmio.force-legacy=false",
+                "-drive", f"if=none,id=fixture,file={disk},format=raw,cache=writeback",
+                "-device", "virtio-blk-device,drive=fixture",
+            ])
+            return verify(args)
     except OSError as exc:
         parser.exit(1, f"FAIL: unable to run QEMU: {exc}\n")
 

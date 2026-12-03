@@ -67,6 +67,7 @@ COMMON_SRCS := kernel/boot/boot.c kernel/lib/string.c kernel/lib/kprintf.c \
                kernel/proc/proc.c kernel/proc/thread.c kernel/proc/sched.c kernel/proc/user.c \
                kernel/sync/sem.c kernel/sync/mutex.c kernel/sync/wait.c kernel/sync/banker.c \
                kernel/syscall/syscall.c kernel/mm/vm.c kernel/mm/trap_vm.c kernel/mm/uaccess.c kernel/mm/address_space.c \
+               kernel/block/block.c kernel/block/ramdisk.c \
                kernel/fs/bio.c kernel/fs/fs.c kernel/fs/disk_sched.c \
                kernel/dev/device.c kernel/memory/pmm.c kernel/memory/heap.c
 ifeq ($(MODE),verify)
@@ -78,7 +79,8 @@ ARCH_CFLAGS := --target=riscv64-unknown-elf \
                -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany
 LDSCRIPT := kernel/arch/riscv/linker.ld
 LDFLAGS_EXTRA := -Wl,--no-relax
-ARCH_SRCS := kernel/arch/riscv/vm.c \
+ARCH_SRCS := kernel/block/virtio_blk.c \
+          kernel/arch/riscv/vm.c \
           kernel/arch/riscv/platform.c \
           kernel/arch/riscv/uart.c \
           kernel/arch/riscv/sbi.c \
@@ -212,10 +214,10 @@ $(PMM_HOST): tests/pmm_host.c kernel/memory/pmm.c kernel/memory/memory.h Makefil
 	    tests/pmm_host.c kernel/memory/pmm.c -o $@
 
 FS_HOST := build/host/fs
-$(FS_HOST): tests/fs_host.c kernel/fs/fs.c kernel/fs/fs.h kernel/fs/bio.c kernel/fs/bio.h kernel/lib/string.c kernel/lib/string.h Makefile
+$(FS_HOST): tests/fs_host.c kernel/fs/fs.c kernel/fs/fs.h kernel/fs/bio.c kernel/fs/bio.h kernel/block/block.c kernel/block/block.h kernel/block/ramdisk.c kernel/lib/string.c kernel/lib/string.h Makefile
 	@mkdir -p $(dir $@)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -O2 -fno-builtin -Ikernel \
-	    tests/fs_host.c kernel/fs/fs.c kernel/fs/bio.c kernel/lib/string.c -o $@
+	    tests/fs_host.c kernel/fs/fs.c kernel/fs/bio.c kernel/block/block.c kernel/block/ramdisk.c kernel/lib/string.c -o $@
 
 test-host: $(PMM_HOST) $(FS_HOST)
 	$(PMM_HOST)

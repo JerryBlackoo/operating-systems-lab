@@ -3,31 +3,34 @@
 #include "lib/kprintf.h"
 #include "lib/string.h"
 
-static uint8_t ramdisk[RAMDISK_BLOCKS * BLOCK_SIZE];
+static struct block_device *disk;
 static struct buf buffers[NBUF];
 static uint32_t use_clock;
 static uint32_t hit_count;
 static uint32_t miss_count;
 static uint32_t write_count;
 
-static void ramdisk_read(uint32_t blockno, void *dst)
+int bio_attach(struct block_device *dev)
 {
-    memcpy(dst, ramdisk + blockno * BLOCK_SIZE, BLOCK_SIZE);
-}
-
-static void ramdisk_write(uint32_t blockno, const void *src)
-{
-    memcpy(ramdisk + blockno * BLOCK_SIZE, src, BLOCK_SIZE);
+    if (!dev) {
+        return BLOCK_EINVAL;
+    }
+    for (int i = 0; i < NBUF; ++i) {
+        if (buffers[i].pins) {
+            return BLOCK_EINVAL;
+        }
+    }
+    disk = dev;
+    memset(buffers, 0, sizeof(buffers));
+    use_clock = 1;
+    hit_count = miss_count = write_count = 0;
+    return BLOCK_OK;
 }
 
 void bio_init(void)
 {
-    memset(ramdisk, 0, sizeof(ramdisk));
-    memset(buffers, 0, sizeof(buffers));
-    use_clock = 1;
-    hit_count = 0;
-    miss_count = 0;
-    write_count = 0;
+    block_init();
+    KASSERT(bio_attach(ramdisk_init()) == BLOCK_OK);
 }
 
 static struct buf *find_buf(uint32_t blockno)
@@ -62,7 +65,7 @@ static struct buf *evict_buf(void)
 
 struct buf *bread(uint32_t blockno)
 {
-    if (blockno >= RAMDISK_BLOCKS) {
+    if (blockno >= block_capacity(disk)) {
         return 0;
     }
     struct buf *b = find_buf(blockno);
@@ -75,21 +78,30 @@ struct buf *bread(uint32_t blockno)
     if (b == 0) {
         return 0;
     }
+    b->valid = 0;
+    if (block_read(disk, blockno, b->data) != BLOCK_OK) {
+        return 0;
+    }
     b->pins = 1;
     b->blockno = blockno;
     b->valid = 1;
     b->last_use = ++use_clock;
-    ramdisk_read(blockno, b->data);
     miss_count++;
     return b;
 }
 
-void bwrite(struct buf *b)
+int bwrite(struct buf *b)
 {
-    if (b != 0 && b->valid != 0 && b->pins != 0 && b->blockno < RAMDISK_BLOCKS) {
-        ramdisk_write(b->blockno, b->data);
+    if (!b || !b->valid || !b->pins) {
+        return BLOCK_EINVAL;
+    }
+    int err = block_write(disk, b->blockno, b->data);
+    if (err != BLOCK_OK) {
+        b->valid = 0; /* do not later serve data the device failed to commit */
+    } else {
         write_count++;
     }
+    return err;
 }
 
 void brelse(struct buf *b)
@@ -103,12 +115,14 @@ void bio_selftest(void)
 {
     struct buf *b = bread(200);
 
+    KASSERT(b);
     memset(b->data, 0, BLOCK_SIZE);
     memcpy(b->data, "OSLAB-BIO", 9);
-    bwrite(b);
+    KASSERT(bwrite(b) == BLOCK_OK);
     brelse(b);
 
     b = bread(200);
+    KASSERT(b);
     if (memcmp(b->data, "OSLAB-BIO", 9) != 0) {
         kprintf("[bio] pattern rw FAILED\n");
     } else {

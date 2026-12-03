@@ -9,6 +9,36 @@
 void kprintf(const char *fmt, ...) { (void)fmt; }
 _Noreturn void panic(const char *fmt, ...) { fprintf(stderr, "%s\n", fmt); abort(); }
 
+uint64_t arch_intr_save(void) { return 1; }
+void arch_intr_restore(uint64_t flags) { (void)flags; }
+
+static int fail_writes(struct block_device *dev, struct bio_request *req)
+{
+    (void)dev;
+    if (req->op != BLOCK_READ) return BLOCK_EIO;
+    memset(req->data, 0x42, BLOCK_SIZE);
+    return BLOCK_OK;
+}
+
+static void block_error_test(void)
+{
+    static struct block_device faulty = { .name = "fixture", .blocks = 2, .execute = fail_writes };
+    assert(block_register(&faulty) == 0 && block_find("fixture") == &faulty);
+    assert(block_register(&faulty) == BLOCK_EINVAL);
+    assert(bio_attach(&faulty) == 0 && bread(2) == 0);
+    struct buf *b = bread(1);
+    assert(b && b->data[0] == 0x42 && bio_attach(block_find("ram0")) == BLOCK_EINVAL);
+    b->data[0] = 0x51;
+    assert(bwrite(b) == BLOCK_EIO);
+    brelse(b);
+    b = bread(1);
+    assert(b && b->data[0] == 0x42);
+    brelse(b);
+    struct bio_request r = { .op = BLOCK_WRITE, .block = UINT64_MAX, .count = 2, .data = b->data };
+    assert(block_submit(&faulty, &r) == BLOCK_EINVAL && r.completed);
+    assert(block_flush(&faulty) == BLOCK_EIO);
+}
+
 static unsigned char fill[BLOCK_SIZE * 8];
 
 static void full_disk_regression(void)
@@ -41,6 +71,8 @@ static void full_disk_regression(void)
 
 int main(void)
 {
+    bio_init();
+    block_error_test();
     bio_init();
     assert(bread(RAMDISK_BLOCKS) == 0 && bread(UINT32_MAX) == 0);
     struct buf *b = bread(200);

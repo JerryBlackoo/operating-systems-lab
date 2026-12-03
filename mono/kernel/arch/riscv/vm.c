@@ -114,7 +114,12 @@ static int map_kernel(uint64_t root)
     /* RAM 0x80000000 起 1 GiB，用 1 GiB 叶表项恒等映射。 */
     table[2] = make_pte(0x80000000UL, VM_READ | VM_WRITE | VM_EXEC);
     /* UART0。 */
-    return map_leaf(root, 0x10000000UL, 0x10000000UL, VM_READ | VM_WRITE);
+    for (uint64_t va = 0x10000000UL; va <= 0x10008000UL; va += PAGE_SIZE) {
+        if (map_leaf(root, va, va, VM_READ | VM_WRITE) != 0) {
+            return -1;
+        }
+    }
+    return 0;
 }
 
 void arch_vm_init(void)

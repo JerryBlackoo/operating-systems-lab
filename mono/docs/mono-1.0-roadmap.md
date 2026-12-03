@@ -80,3 +80,9 @@ Verify 对每种构建策略分别检查队列次序、重复唤醒和两个真�
 私有定时器完成 EOI 后才决定是否抢占。ARM IRQ 保存完整用户陷阱帧，先撤销共享 IRQ 栈帧，再切到进程的 SVC 栈调度；恢复用户 CPSR、PC、SP、LR 和通用寄存器。只在安全离开用户态时强制切换；内核保持安全点调度，持单核 IRQ spinlock 时禁止调度或睡眠。此模型不宣称支持 SMP 或任意内核态抢占。
 
 Mutex 有所有者检查；Wait Queue 在 IRQ 排斥内完成登记、释放 mutex 和阻塞，唤醒后重新持锁。条件变量在谓词循环中使用、Completion 支持先完成后等待，RW Lock 让等待写者优先。原 FIFO 信号量保持直接移交。Verify 用 32 轮真实会合、读写锁互斥和完成通知检验同步，ARM RR 下两个 CPU-bound 用户进程在无 syscall 的循环内必须分别被定时器抢占。
+
+## G23：块设备层与 RISC-V VirtIO Block
+
+`block_device` 提供容量、注册、读写、flush；`bio_request` 在提交前验证区间和计数，后端返回完成状态与原始错误。缓存改为可绑定设备的写穿缓存，读取失败不发布缓存，写入失败将缓存项失效。当前根文件系统仍默认使用 RAM Disk；VirtIO 挂载、文件系统层错误传播和持久格式校验安排在 G24–G25。
+
+RISC-V QEMU virt 增加 VirtIO 1.2 Modern MMIO 块设备驱动，握手并协商版本/只读/flush，建立一组描述符/avail/used 环，以有界轮询等待完成。当前单核一次服务一个请求，不宣称异步/中断驱动或多队列。Verify 仅使用临时 QEMU 测试盘并启动 snapshot，执行实际读、写、flush 及越界拒绝；不把用户磁盘当测试介质。SD/MMC 归入 Zynq 硬件交付，目前没有实板验收。

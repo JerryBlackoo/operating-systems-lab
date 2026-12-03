@@ -1,6 +1,9 @@
 #include "tests/boot_selftest.h"
 
 #include "console.h"
+#ifndef PLATFORM_ZYNQ
+#include "block/virtio_blk.h"
+#endif
 #include "dev/device.h"
 #include "fs/bio.h"
 #include "fs/disk_sched.h"
@@ -43,6 +46,9 @@ void boot_selftest_before_irq(void)
     heap_selftest();
     vm_selftest();
     bio_selftest();
+#ifndef PLATFORM_ZYNQ
+    virtio_blk_selftest();
+#endif
     fs_selftest();
     dev_selftest();
     disk_sched_selftest();
