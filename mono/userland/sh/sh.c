@@ -5,10 +5,33 @@ static void prompt(void)
     os_puts("sh> ");
 }
 
+#ifdef MONO_VERIFY
+static void check_syscall_buffers(void)
+{
+    char buf[2] = {0};
+    void *bad = (void *)(uintptr_t)UINTPTR_MAX;
+    long fd = os_open("/motd", OS_O_RDONLY);
+    if (fd < 0 ||
+        os_write(1, bad, 2) != OS_EFAULT ||
+        os_write(1, buf, (unsigned long)-1) != OS_EFAULT ||
+        os_mkdir(bad) != OS_EFAULT ||
+        os_read((int)fd, bad, 1) != OS_EFAULT ||
+        os_read((int)fd, buf, 1) != 1 || buf[0] != 'W' ||
+        os_close((int)fd) != 0) {
+        os_puts("[verify] syscall buffer rejection FAILED\n");
+        os_exit(1);
+    }
+    os_puts("[verify] syscall bad pointers rejected without consuming file data\n");
+}
+#endif
+
 int main(void)
 {
     char line[128];
 
+#ifdef MONO_VERIFY
+    check_syscall_buffers();
+#endif
     prompt();
     for (;;) {
         long n = os_read(0, line, sizeof(line) - 1);

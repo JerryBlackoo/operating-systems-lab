@@ -33,9 +33,12 @@ def verify(args):
         b"[verify] semaphore FIFO and handoff ok rounds=4",
         b"[verify] scheduler worker-a dispatches=", b"[verify] scheduler worker-b dispatches=",
         b"fork_test: parent",
+        b"[verify] user copy permissions and cross-page isolation ok",
+        b"[verify] syscall bad pointers rejected without consuming file data",
     ]
     if args.arch == "riscv":
         required.extend((b"faulttest: demand paging and swap ok",
+                         b"[verify] syscall copy into swapped heap ok",
                          b"[verify] indexed swap ok heap_pages=52 lookups_per_swapin=1"))
     if args.release:
         required = [b"[boot] arch: ", b"fork_test: parent"]

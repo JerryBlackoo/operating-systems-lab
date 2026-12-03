@@ -8,6 +8,7 @@
 #include "memory/memory.h"
 #include "mm/trap_vm.h"
 #include "mm/vm.h"
+#include "mm/uaccess.h"
 #include "proc/proc.h"
 #include "proc/user.h"
 #include "shared/abi/syscall.h"
@@ -65,99 +66,6 @@ void console_input_poll(void)
     console_nwait = 0;
 }
 
-/* 用户页可能已按需换出：翻译失败时先尝试补页，再重新翻译。 */
-static uint64_t user_translate(uint64_t pagetable, uint64_t va)
-{
-    uint64_t pa = vm_translate(pagetable, va);
-
-    if (pa == 0 && current != 0 && current->is_user != 0 &&
-        pagetable == current->pagetable && vm_handle_fault(va, 0, 0) != 0) {
-        pa = vm_translate(pagetable, va);
-    }
-    return pa;
-}
-
-static uint64_t user_copy_in(uint64_t pagetable, void *dst, uint64_t uva, uint64_t len)
-{
-    uint8_t *out = (uint8_t *)dst;
-    uint64_t done = 0;
-
-    while (done < len) {
-        uint64_t va = uva + done;
-        uint64_t pa;
-        uint64_t page_left;
-        uint64_t n = len - done;
-
-        if (va < USER_BASE || va >= USER_STACK_TOP) {
-            return done;
-        }
-        pa = user_translate(pagetable, va);
-        page_left = PAGE_SIZE - (va & (PAGE_SIZE - 1));
-        if (pa == 0) {
-            return done;
-        }
-        if (n > page_left) {
-            n = page_left;
-        }
-        memcpy(out + done, (void *)(uintptr_t)pa, n);
-        done += n;
-    }
-    return done;
-}
-
-static uint64_t user_copy_out(uint64_t pagetable, uint64_t uva, const void *src, uint64_t len)
-{
-    const uint8_t *in = (const uint8_t *)src;
-    uint64_t done = 0;
-
-    while (done < len) {
-        uint64_t va = uva + done;
-        uint64_t pa;
-        uint64_t page_left;
-        uint64_t n = len - done;
-
-        if (va < USER_BASE || va >= USER_STACK_TOP) {
-            return done;
-        }
-        pa = user_translate(pagetable, va);
-        page_left = PAGE_SIZE - (va & (PAGE_SIZE - 1));
-        if (pa == 0) {
-            return done;
-        }
-        if (n > page_left) {
-            n = page_left;
-        }
-        memcpy((void *)(uintptr_t)pa, in + done, n);
-        done += n;
-    }
-    return done;
-}
-
-static int copyinstr(uint64_t pagetable, char *dst, uint64_t uva, uint64_t max)
-{
-    for (uint64_t i = 0; i < max; i++) {
-        uint64_t va = uva + i;
-        uint64_t pa;
-        char c;
-
-        if (va < USER_BASE || va >= USER_STACK_TOP) {
-            return -1;
-        }
-        pa = user_translate(pagetable, va);
-        if (pa == 0) {
-            return -1;
-        }
-        c = *(const char *)(uintptr_t)pa;
-        dst[i] = c;
-        if (c == '\0') {
-            return 0;
-        }
-    }
-    /* 缓冲区已填满仍未遇到 '\0'：按错误处理，避免把截断后的路径当成有效路径。 */
-    dst[max - 1] = '\0';
-    return -1;
-}
-
 static int64_t sys_fork(void)
 {
     struct proc *child = proc_fork();
@@ -172,8 +80,8 @@ static int64_t sys_exec(uint64_t uva)
 {
     char name[32];
 
-    if (copyinstr(current->pagetable, name, uva, sizeof(name)) != 0) {
-        return OS_EINVAL;
+    if (copy_string_from_user(current->pagetable, name, uva, sizeof(name)) != 0) {
+        return OS_EFAULT;
     }
     return user_exec_current(name);
 }
@@ -230,8 +138,8 @@ static int64_t sys_open(uint64_t uva_path, uint64_t flags)
     int dev = 0;
     int index;
 
-    if (copyinstr(current->pagetable, path, uva_path, sizeof(path)) != 0) {
-        return OS_EINVAL;
+    if (copy_string_from_user(current->pagetable, path, uva_path, sizeof(path)) != 0) {
+        return OS_EFAULT;
     }
     /* flags 低两位是访问模式；3 未定义，拒绝而不是带着无效模式打开。 */
     if ((flags & 3) == 3) {
@@ -312,6 +220,9 @@ static int64_t sys_write(uint64_t fd, uint64_t uva, uint64_t len)
     char buffer[COPY_CHUNK];
     uint64_t done = 0;
 
+    if (!user_range_valid(uva, len)) {
+        return OS_EFAULT;
+    }
     if (fd >= 3) {
         struct file *f = fd_file(fd);
         if (f == 0) {
@@ -336,8 +247,8 @@ static int64_t sys_write(uint64_t fd, uint64_t uva, uint64_t len)
             if (n > sizeof(buffer)) {
                 n = sizeof(buffer);
             }
-            if (user_copy_in(current->pagetable, buffer, uva, n) != n) {
-                return OS_EIO;
+            if (copy_from_user(current->pagetable, buffer, uva, n) != 0) {
+                return OS_EFAULT;
             }
             wrote = devices[f->dev].write(buffer, (uint32_t)n);
             if (wrote <= 0) {
@@ -354,9 +265,9 @@ static int64_t sys_write(uint64_t fd, uint64_t uva, uint64_t len)
             if (n > sizeof(buffer)) {
                 n = sizeof(buffer);
             }
-            if (user_copy_in(current->pagetable, buffer, uva + done, n) != n) {
+            if (copy_from_user(current->pagetable, buffer, uva + done, n) != 0) {
                 /* 已写入的部分要如实返回，调用方才能续写剩余数据。 */
-                return done > 0 ? (int64_t)done : OS_EIO;
+                return done > 0 ? (int64_t)done : OS_EFAULT;
             }
             int wrote = fs_write(f->ino, f->off, buffer, (uint32_t)n);
             if (wrote <= 0) {
@@ -380,8 +291,8 @@ static int64_t sys_write(uint64_t fd, uint64_t uva, uint64_t len)
         if (n > sizeof(buffer)) {
             n = sizeof(buffer);
         }
-        if (user_copy_in(current->pagetable, buffer, uva + done, n) != n) {
-            return done > 0 ? (int64_t)done : OS_EIO;
+        if (copy_from_user(current->pagetable, buffer, uva + done, n) != 0) {
+            return done > 0 ? (int64_t)done : OS_EFAULT;
         }
         for (uint64_t i = 0; i < n; i++) {
             if (buffer[i] == '\n') {
@@ -399,6 +310,9 @@ static int64_t sys_read(uint64_t fd, uint64_t uva, uint64_t len)
     char buffer[COPY_CHUNK];
     uint64_t n = 0;
 
+    if (!user_range_valid(uva, len)) {
+        return OS_EFAULT;
+    }
     if (fd >= 3) {
         struct file *f = fd_file(fd);
         if (f == 0) {
@@ -410,7 +324,6 @@ static int64_t sys_read(uint64_t fd, uint64_t uva, uint64_t len)
         }
         if (f->dev != 0) {
             uint64_t n = len;
-            uint64_t copied;
             int got;
 
             if (f->dev < 0 || f->dev >= device_count ||
@@ -423,6 +336,9 @@ static int64_t sys_read(uint64_t fd, uint64_t uva, uint64_t len)
             if (n > sizeof(buffer)) {
                 n = sizeof(buffer);
             }
+            if (vm_check_access(current->pagetable, uva, n, VM_WRITE) != 0) {
+                return OS_EFAULT;
+            }
             got = devices[f->dev].read(buffer, (uint32_t)n);
             if (got < 0) {
                 return OS_EIO;
@@ -430,9 +346,11 @@ static int64_t sys_read(uint64_t fd, uint64_t uva, uint64_t len)
             if (got == 0) {
                 return 0;
             }
-            copied = user_copy_out(current->pagetable, uva, buffer, (uint64_t)got);
-            if (copied != (uint64_t)got) {
-                return copied > 0 ? (int64_t)copied : OS_EIO;
+            if ((uint64_t)got > n) {
+                return OS_EIO;
+            }
+            if (copy_to_user(current->pagetable, uva, buffer, (uint64_t)got) != 0) {
+                return OS_EFAULT;
             }
             return got;
         }
@@ -453,8 +371,8 @@ static int64_t sys_read(uint64_t fd, uint64_t uva, uint64_t len)
         }
         /* 先确认整段数据已送达用户空间，再推进偏移；否则拷贝失败会
          * 丢掉这一段文件内容。 */
-        if (user_copy_out(current->pagetable, uva, buffer, (uint64_t)got) != (uint64_t)got) {
-            return OS_EIO;
+        if (copy_to_user(current->pagetable, uva, buffer, (uint64_t)got) != 0) {
+            return OS_EFAULT;
         }
         f->off += (uint32_t)got;
         return got;
@@ -466,6 +384,10 @@ static int64_t sys_read(uint64_t fd, uint64_t uva, uint64_t len)
     /* 一次 read 必须吃掉整行：缓冲区满后继续消费到换行，只做截断，
      * 否则剩余字符会被下一次 read 当成一条新命令执行。 */
     uint64_t cap = len < sizeof(buffer) ? len : sizeof(buffer);
+
+    if (vm_check_access(current->pagetable, uva, cap, VM_WRITE) != 0) {
+        return OS_EFAULT;
+    }
 
     while (cap > 0) {
         int c;
@@ -523,8 +445,8 @@ static int64_t sys_read(uint64_t fd, uint64_t uva, uint64_t len)
     if (n == 0) {
         return 0;
     }
-    if (user_copy_out(current->pagetable, uva, buffer, n) != n) {
-        return OS_EIO;
+    if (copy_to_user(current->pagetable, uva, buffer, n) != 0) {
+        return OS_EFAULT;
     }
     return (int64_t)n;
 }
@@ -595,8 +517,8 @@ int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
         return sys_close(a0);
     case OS_SYS_MKDIR: {
         char path[64];
-        if (copyinstr(current->pagetable, path, a0, sizeof(path)) != 0) {
-            return OS_EINVAL;
+        if (copy_string_from_user(current->pagetable, path, a0, sizeof(path)) != 0) {
+            return OS_EFAULT;
         }
         if (fs_lookup(path) >= 0) {
             return OS_EEXIST;

@@ -21,6 +21,9 @@ uint64_t vm_new(void);
 /* Install only into an unmapped slot; existing mappings retain ownership. */
 int vm_map(uint64_t pagetable, uint64_t va, uint64_t pa, int perm);
 void vm_unmap(uint64_t pagetable, uint64_t va);
+/* Return whether a leaf is mapped; physical address 0 is not an absence sentinel here.
+ * perm reports effective user accessibility and read/write/execute permissions. */
+int vm_lookup(uint64_t pagetable, uint64_t va, uint64_t *pa, unsigned *perm);
 uint64_t vm_translate(uint64_t pagetable, uint64_t va);
 
 /* 切换当前页表；pagetable 为 0 表示保持当前。 */

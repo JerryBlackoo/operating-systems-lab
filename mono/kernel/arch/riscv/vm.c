@@ -181,11 +181,16 @@ void arch_vm_unmap(uint64_t pagetable, uint64_t va)
     }
 }
 
-uint64_t arch_vm_translate(uint64_t pagetable, uint64_t va)
+int arch_vm_lookup(uint64_t pagetable, uint64_t va, uint64_t *pa, unsigned *perm)
 {
     uint64_t *pt;
     uint64_t entry;
     int level;
+    /* Sv39 addresses must sign-extend bit 38; do not alias invalid addresses. */
+    uint64_t high = va >> 38;
+    if (high != 0 && high != (UINT64_MAX >> 38)) {
+        return 0;
+    }
 
     if (pagetable == 0) {
         pagetable = kernel_root;
@@ -201,7 +206,15 @@ uint64_t arch_vm_translate(uint64_t pagetable, uint64_t va)
         }
         if (pte_is_leaf(entry)) {
             uint64_t offset = va & ((1UL << (12 + 9 * level)) - 1);
-            return ((entry >> PTE_PPN_SHIFT) << 12) + offset;
+            if ((entry & (PTE_R | PTE_W)) == PTE_W) {
+                return 0; /* Sv39 reserves W=1,R=0. */
+            }
+            *pa = ((entry >> PTE_PPN_SHIFT) << 12) + offset;
+            *perm = ((entry & PTE_U) ? VM_USER : 0) |
+                    ((entry & PTE_R) ? VM_READ : 0) |
+                    ((entry & PTE_W) ? VM_WRITE : 0) |
+                    ((entry & PTE_X) ? VM_EXEC : 0);
+            return 1;
         }
         if (level == 0) {
             return 0;

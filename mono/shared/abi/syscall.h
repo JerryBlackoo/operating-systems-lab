@@ -37,6 +37,7 @@ enum {
     OS_EEXIST = -6,
     OS_EINVAL = -7,
     OS_ENOSYS = -8,
+    OS_EFAULT = -9,
 };
 
 /* open 标志。 */

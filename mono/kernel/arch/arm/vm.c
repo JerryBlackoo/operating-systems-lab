@@ -127,6 +127,7 @@ void arch_vm_init(void)
     uint32_t sctlr;
     __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
     /* 先只开 MMU + I-cache；D-cache 的页表一致性留到后续里程碑。 */
+    sctlr &= ~(1u << 29); /* AFE=0: AP[2:0] are permissions, not access flags. */
     sctlr |= (1u << 0) | (1u << 12);
     __asm__ volatile("mcr p15, 0, %0, c1, c0, 0" ::"r"(sctlr));
     __asm__ volatile("mcr p15, 0, %0, c8, c7, 0" ::"r"(0u)); /* TLBIALL */
@@ -210,22 +211,44 @@ void arch_vm_unmap(uint64_t pagetable, uint64_t va)
     __asm__ volatile("isb");
 }
 
-uint64_t arch_vm_translate(uint64_t pagetable, uint64_t va)
+static unsigned descriptor_perm(uint32_t ap, int xn)
 {
-    uint32_t *l1 = (uint32_t *)(uintptr_t)(pagetable != 0 ? pagetable : (uint64_t)(uintptr_t)kernel_l1);
+    unsigned perm;
+    switch (ap) {
+    case 1: perm = VM_READ | VM_WRITE; break; /* privileged only */
+    case 2:
+    case 6:
+    case 7: perm = VM_USER | VM_READ; break;
+    case 3: perm = VM_USER | VM_READ | VM_WRITE; break;
+    case 5: perm = VM_READ; break; /* privileged only */
+    default: return 0; /* denied or reserved */
+    }
+    return perm | (xn ? 0 : VM_EXEC);
+}
+
+int arch_vm_lookup(uint64_t pagetable, uint64_t va, uint64_t *pa, unsigned *perm)
+{
+    uint32_t *l1 = pagetable ? (uint32_t *)(uintptr_t)pagetable : kernel_l1;
+    if (va > UINT32_MAX) {
+        return 0;
+    }
     uint32_t entry = l1[(uint32_t)va >> 20];
 
     if ((entry & 3u) == L1_COARSE) {
         uint32_t *l2 = (uint32_t *)(entry & 0xfffffc00u);
         uint32_t pte = l2[((uint32_t)va >> 12) & 0xffu];
-        /* 小页描述符 bit[1]=1；bit[0] 是 XN，不能按完整类型位比较。 */
         if ((pte & 2u) == 0) {
             return 0;
         }
-        return (uint64_t)((pte & 0xfffff000u) + ((uint32_t)va & 0xfffu));
+        *pa = (pte & 0xfffff000u) + ((uint32_t)va & 0xfffu);
+        *perm = descriptor_perm(((pte >> 4) & 3u) | ((pte >> 7) & 4u), pte & 1u);
+        return 1;
     }
     if ((entry & 3u) == L1_SECTION) {
-        return (uint64_t)((entry & 0xfff00000u) + ((uint32_t)va & 0xfffffu));
+        *pa = (entry & 0xfff00000u) + ((uint32_t)va & 0xfffffu);
+        *perm = descriptor_perm(((entry >> 10) & 3u) | ((entry >> 13) & 4u),
+                                entry & (1u << 4));
+        return 1;
     }
     return 0;
 }
