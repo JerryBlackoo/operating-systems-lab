@@ -200,36 +200,42 @@ static int execute(struct block_device *dev, struct bio_request *req)
     return BLOCK_OK;
 }
 
+static struct block_device *fail_init(const char *step)
+{
+    kprintf("[sdhci] init stopped at %s\n", step);
+    return 0;
+}
+
 struct block_device *zynq_sd_init(void)
 {
     static struct block_device sd = {.name = "sd0", .execute = execute};
     if (block_find(sd.name)) return &sd;
     rca = 0;
-    if (reset(1) != BLOCK_OK || !(r32(PRESENT) & CARD_PRESENT)) return 0;
+    if (reset(1) != BLOCK_OK || !(r32(PRESENT) & CARD_PRESENT)) return fail_init("reset/card detect");
     w8(HOST, 0); /* legacy speed, one-bit bus, PIO */
     w8(POWER, 0x0f); /* 3.3V */
     w8(TIMEOUT, 0x0e);
     w32(INT_SIGNAL, 0);
     w32(INT_ENABLE, UINT32_MAX);
-    if (card_clock(128) != BLOCK_OK || cmd(0, R_NONE, 0, 0) != BLOCK_OK) return 0;
+    if (card_clock(128) != BLOCK_OK || cmd(0, R_NONE, 0, 0) != BLOCK_OK) return fail_init("clock/CMD0");
     uint32_t reply;
-    if (cmd(8, R48, 0x1aau, &reply) != BLOCK_OK || (reply & 0xfffu) != 0x1aau) return 0;
+    if (cmd(8, R48, 0x1aau, &reply) != BLOCK_OK || (reply & 0xfffu) != 0x1aau) return fail_init("CMD8");
     for (unsigned attempt = 0; ; ++attempt) {
-        if (attempt == 1000 || app_cmd(41, 0x40ff8000u, &reply) != BLOCK_OK) return 0;
+        if (attempt == 1000 || app_cmd(41, 0x40ff8000u, &reply) != BLOCK_OK) return fail_init("ACMD41");
         if (reply & (1u << 31)) break;
     }
     high_capacity = !!(reply & (1u << 30));
-    if (cmd(2, R136, 0, 0) != BLOCK_OK || cmd(3, R48, 0, &reply) != BLOCK_OK) return 0;
+    if (cmd(2, R136, 0, 0) != BLOCK_OK || cmd(3, R48, 0, &reply) != BLOCK_OK) return fail_init("CMD2/CMD3");
     rca = reply & 0xffff0000u;
-    if (rca == 0 || cmd(9, R136, rca, 0) != BLOCK_OK) return 0;
+    if (rca == 0 || cmd(9, R136, rca, 0) != BLOCK_OK) return fail_init("CMD9/RCA");
     uint64_t sectors = sector_count();
     if (sectors <= (uint64_t)MONO_SD_ROOT_LBA ||
         cmd(7, R48_BUSY, rca, &reply) != BLOCK_OK || (reply & R1_ERRORS) ||
-        wait_mask(PRESENT, INHIBIT_DATA, 0) != BLOCK_OK) return 0;
-    if (!high_capacity && (cmd(16, R48, SECTOR_SIZE, &reply) != BLOCK_OK || (reply & R1_ERRORS))) return 0;
-    if (card_clock(4) != BLOCK_OK) return 0;
+        wait_mask(PRESENT, INHIBIT_DATA, 0) != BLOCK_OK) return fail_init("CSD/selection");
+    if (!high_capacity && (cmd(16, R48, SECTOR_SIZE, &reply) != BLOCK_OK || (reply & R1_ERRORS))) return fail_init("CMD16");
+    if (card_clock(4) != BLOCK_OK) return fail_init("data clock");
     sd.blocks = (sectors - (uint64_t)MONO_SD_ROOT_LBA) / SECTORS_PER_BLOCK;
-    if (block_register(&sd) != BLOCK_OK) return 0;
+    if (block_register(&sd) != BLOCK_OK) return fail_init("device registration");
     kprintf("[sdhci] initialized Zynq SD0 (PIO)\n");
     return &sd;
 }

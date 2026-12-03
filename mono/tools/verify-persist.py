@@ -36,6 +36,8 @@ def boot(command, disk, sequence, sd):
                         if not chunk:
                             raise RuntimeError(f"QEMU exited before {expected!r}")
                         transcript += chunk
+                        if b"[panic]" in transcript and not expected.startswith(b"OSFS mount refused"):
+                            raise RuntimeError("kernel panic while testing persistent root")
                         if len(transcript) > 256_000:
                             raise RuntimeError("unexpected serial output rate")
                     cursor = pos + len(expected)
