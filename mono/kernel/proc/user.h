@@ -21,6 +21,9 @@ void user_fork_init(void);
 void user_fault_init(void);
 void user_init_init(void);
 void forkret(void);
+#ifdef MONO_VERIFY
+void user_lifecycle_selftest(void);
+#endif
 struct proc *proc_fork(void);
 void uvm_destroy(uint64_t pagetable, uint64_t heap_top);
 

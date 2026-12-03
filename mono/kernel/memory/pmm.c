@@ -18,6 +18,34 @@ static uint64_t free_pages;
 static uint64_t alloc_hint;
 static uint64_t reserved_pages;
 
+#ifdef MONO_VERIFY
+static int test_budget = -1;
+static unsigned test_attempts;
+
+void pmm_test_begin(int budget)
+{
+    test_budget = budget;
+    test_attempts = 0;
+}
+
+unsigned pmm_test_end(void)
+{
+    test_budget = -1;
+    return test_attempts;
+}
+
+static int allocation_permitted(void)
+{
+    if (test_budget >= 0 && test_attempts >= (unsigned)test_budget) {
+        return 0;
+    }
+    test_attempts++;
+    return 1;
+}
+#else
+#define allocation_permitted() 1
+#endif
+
 static int page_used(uint64_t index)
 {
     return (page_bitmap[index / 8] >> (index % 8)) & 1;
@@ -97,7 +125,7 @@ uint64_t pmm_alloc_page(void)
 
     /* 对齐分配会跳过 alloc_hint 以下的空闲页；提示位扫描失败时回头补扫，
      * 避免「仍有空闲页却返回 0」。 */
-    if (free_pages != 0) {
+    if (free_pages != 0 && allocation_permitted()) {
         page = alloc_page_from(alloc_hint);
         if (page == 0 && alloc_hint > reserved_pages) {
             page = alloc_page_from(reserved_pages);
@@ -145,7 +173,7 @@ uint64_t pmm_alloc_pages(uint64_t count)
     /* 位图是「读-改-写」；关中断避免在 kmain 与缺页处理之间交错修改同一字节。 */
     flags = arch_intr_save();
     page = 0;
-    if (count <= free_pages) {
+    if (count <= free_pages && allocation_permitted()) {
         page = alloc_pages_from(alloc_hint, count);
         if (page == 0 && alloc_hint > reserved_pages) {
             page = alloc_pages_from(reserved_pages, count);
@@ -171,7 +199,7 @@ uint64_t pmm_alloc_pages_aligned(uint64_t count, uint64_t align_pages)
     }
 
     flags = arch_intr_save();
-    if (count > free_pages) {
+    if (count > free_pages || !allocation_permitted()) {
         goto done;
     }
     limit = PAGE_COUNT - count;

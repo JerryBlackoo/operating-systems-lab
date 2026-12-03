@@ -9,6 +9,9 @@
 #include "mm/vm.h"
 #include "proc/proc.h"
 #include "shared/abi/syscall.h"
+#ifdef MONO_VERIFY
+#include "syscall/syscall.h"
+#endif
 
 /* fork 时子进程继承父进程的 fd 槽位；打开文件由 refs 共享。 */
 static void proc_fd_copy(struct proc *child, struct proc *parent)
@@ -27,6 +30,14 @@ static void proc_fd_copy(struct proc *child, struct proc *parent)
         fs_file_dup(f);
         child->fd[fd] = slot;
     }
+}
+
+/* An unpublished child owns all mapped user pages and, on RISC-V, its swap copies. */
+static void discard_child(struct proc *child)
+{
+    vm_release_pid(child->pid);
+    uvm_destroy(child->pagetable, child->heap_top);
+    proc_free(child);
 }
 
 #ifndef PLATFORM_ZYNQ
@@ -109,7 +120,7 @@ static int map_range(uint64_t pagetable, uint64_t va, const void *src, uint64_t 
     return 0;
 }
 
-static int load_image(struct proc *p, struct user_image *img)
+static int map_image(uint64_t pagetable, struct user_image *img)
 {
     uint64_t size = (uint64_t)(img->end - img->start);
     uint64_t stack;
@@ -117,13 +128,7 @@ static int load_image(struct proc *p, struct user_image *img)
     if (size > USER_HEAP_BASE - USER_BASE) {
         return -1;
     }
-    if (p->pagetable == 0) {
-        p->pagetable = vm_new();
-    }
-    if (p->pagetable == 0) {
-        return -1;
-    }
-    if (map_range(p->pagetable, USER_BASE, img->start, size,
+    if (map_range(pagetable, USER_BASE, img->start, size,
                   VM_READ | VM_WRITE | VM_EXEC | VM_USER) != 0) {
         return -1;
     }
@@ -133,13 +138,12 @@ static int load_image(struct proc *p, struct user_image *img)
         return -1;
     }
     memset((void *)(uintptr_t)stack, 0, PAGE_SIZE);
-    if (vm_map(p->pagetable, USER_STACK_TOP - PAGE_SIZE, stack,
+    if (vm_map(pagetable, USER_STACK_TOP - PAGE_SIZE, stack,
                VM_READ | VM_WRITE | VM_USER) != 0) {
         pmm_free_page(stack);
         return -1;
     }
 
-    p->heap_top = USER_HEAP_BASE;
     return 0;
 }
 
@@ -174,8 +178,9 @@ static struct proc *user_create(const char *name, const char *image)
     }
     strncpy(p->name, name, sizeof(p->name) - 1);
     p->is_user = 1;
-    p->pagetable = 0;
-    if (load_image(p, img) != 0) {
+    p->pagetable = vm_new();
+    p->heap_top = USER_HEAP_BASE;
+    if (p->pagetable == 0 || map_image(p->pagetable, img) != 0) {
         kprintf("[user] cannot load %s\n", name);
         uvm_destroy(p->pagetable, USER_HEAP_BASE);
         proc_free(p);
@@ -311,9 +316,7 @@ struct proc *proc_fork(void)
         copy_user_range(parent->pagetable, child->pagetable, USER_STACK_TOP - PAGE_SIZE,
                         USER_STACK_TOP, VM_READ | VM_WRITE | VM_USER,
                         parent->pid, child->pid) != 0) {
-        vm_release_pid(child->pid);
-        uvm_destroy(child->pagetable, child->heap_top);
-        proc_free(child);
+        discard_child(child);
         return 0;
     }
 
@@ -325,9 +328,7 @@ struct proc *proc_fork(void)
      * 防御性检查，避免未来改动重新引入 fork 绕过上限的问题。 */
     child->heap_pages = count_mapped_pages(child->pagetable, USER_HEAP_BASE, child->heap_top);
     if (child->heap_pages > USER_PAGE_LIMIT) {
-        vm_release_pid(child->pid);
-        uvm_destroy(child->pagetable, child->heap_top);
-        proc_free(child);
+        discard_child(child);
         return 0;
     }
     child->ctx.ra = (uint64_t)(uintptr_t)forkret;
@@ -348,6 +349,16 @@ struct proc *proc_fork(void)
     return child;
 }
 
+static uint64_t prepare_exec_image(struct user_image *img)
+{
+    uint64_t pt = vm_new();
+    if (pt != 0 && map_image(pt, img) != 0) {
+        uvm_destroy(pt, USER_HEAP_BASE);
+        return 0;
+    }
+    return pt;
+}
+
 int user_exec_current(const char *name)
 {
     struct user_image *img = find_image(name);
@@ -358,16 +369,8 @@ int user_exec_current(const char *name)
     if (img == 0) {
         return OS_ENOENT;
     }
-    pt = vm_new();
+    pt = prepare_exec_image(img);
     if (pt == 0) {
-        return OS_ENOMEM;
-    }
-
-    struct proc tmp;
-    memset(&tmp, 0, sizeof(tmp));
-    tmp.pagetable = pt;
-    if (load_image(&tmp, img) != 0) {
-        uvm_destroy(pt, USER_HEAP_BASE);
         return OS_ENOMEM;
     }
 
@@ -388,7 +391,6 @@ int user_exec_current(const char *name)
     current->tf->x[10] = 0;
     current->tf->sstatus = SSTATUS_SPIE | SSTATUS_SUM;
 
-    (void)old_pt;
     kprintf("[user] exec %s pid=%d\n", name, current->pid);
     return 0;
 }
@@ -611,8 +613,7 @@ struct proc *proc_fork(void)
         if (stack_dst != 0) {
             pmm_free_pages(stack_dst, ARM_SECTION_PAGES);
         }
-        uvm_destroy(child->pagetable, USER_HEAP_BASE);
-        proc_free(child);
+        discard_child(child);
         return 0;
     }
 
@@ -627,8 +628,7 @@ struct proc *proc_fork(void)
         vm_unmap(child->pagetable, USER_STACK_TOP - ARM_SECTION_SIZE);
         pmm_free_pages(code_dst, ARM_SECTION_PAGES);
         pmm_free_pages(stack_dst, ARM_SECTION_PAGES);
-        uvm_destroy(child->pagetable, USER_HEAP_BASE);
-        proc_free(child);
+        discard_child(child);
         return 0;
     }
 
@@ -645,6 +645,16 @@ struct proc *proc_fork(void)
     return child;
 }
 
+static uint64_t prepare_exec_image(struct user_image *img)
+{
+    uint64_t pt = vm_new();
+    if (pt != 0 && map_image(pt, img) != 0) {
+        uvm_destroy(pt, USER_HEAP_BASE);
+        return 0;
+    }
+    return pt;
+}
+
 int user_exec_current(const char *name)
 {
     struct user_image *img = find_image(name);
@@ -655,12 +665,8 @@ int user_exec_current(const char *name)
     if (img == 0) {
         return OS_ENOENT;
     }
-    pt = vm_new();
+    pt = prepare_exec_image(img);
     if (pt == 0) {
-        return OS_ENOMEM;
-    }
-    if (map_image(pt, img) != 0) {
-        uvm_destroy(pt, USER_HEAP_BASE);
         return OS_ENOMEM;
     }
 
@@ -684,4 +690,89 @@ int user_exec_current(const char *name)
     return 0;
 }
 
+#endif
+
+#ifdef MONO_VERIFY
+static unsigned used_proc_slots(void)
+{
+    unsigned n = 0;
+    for (int i = 0; i < MAX_PROCS; i++) {
+        if (proc_at(i)->state != PROC_UNUSED) {
+            n++;
+        }
+    }
+    return n;
+}
+
+void user_lifecycle_selftest(void)
+{
+    struct proc *kmain_proc = current;
+    uint64_t free_start = pmm_free_page_count();
+    unsigned slots_start = used_proc_slots();
+    struct proc *parent = user_create("verify", "hello");
+    struct file *file = fs_file_alloc();
+    if (parent == 0 || file == 0) {
+        panic("[verify] cannot build lifecycle fixture");
+    }
+    parent->fd[3] = fs_file_index(file) + 1;
+    current = parent;
+
+    uint64_t old_pt = parent->pagetable;
+    uint64_t old_code = vm_translate(old_pt, USER_BASE);
+    uint64_t stack = vm_translate(old_pt, USER_STACK_TOP - PAGE_SIZE);
+    uint64_t pages = pmm_free_page_count();
+    unsigned slots = used_proc_slots();
+    if (old_code == 0 || stack == 0 || user_exec_current("missing-image") != OS_ENOENT) {
+        panic("[verify] bad initial mappings or exec lookup");
+    }
+
+    /* Successful staging supplies the exact number of allocation points to fail. */
+    pmm_test_begin(-1);
+    uint64_t candidate = prepare_exec_image(find_image("hello"));
+    unsigned exec_attempts = pmm_test_end();
+    if (candidate == 0 || exec_attempts == 0) {
+        panic("[verify] could not stage exec");
+    }
+    uvm_destroy(candidate, USER_HEAP_BASE);
+    for (unsigned n = 0; n < exec_attempts; n++) {
+        pmm_test_begin((int)n);
+        int err = user_exec_current("hello");
+        pmm_test_end();
+        if (err != OS_ENOMEM || parent->pagetable != old_pt || parent->heap_top != USER_HEAP_BASE ||
+            vm_translate(old_pt, USER_BASE) != old_code || vm_translate(old_pt, USER_STACK_TOP - PAGE_SIZE) != stack ||
+            file->refs != 1 || pmm_free_page_count() != pages || used_proc_slots() != slots) {
+            panic("[verify] exec rollback at allocation %d", (int)n);
+        }
+    }
+
+    pmm_test_begin(-1);
+    struct proc *child = proc_fork();
+    unsigned fork_attempts = pmm_test_end();
+    if (child == 0 || fork_attempts == 0 || file->refs != 2 ||
+        vm_translate(child->pagetable, USER_BASE) == old_code) {
+        panic("[verify] fork did not create an independent image");
+    }
+    current = child;
+    proc_exit_cleanup();
+    proc_exit_cleanup();  /* Repeated cleanup must not touch the parent's resources. */
+    proc_free(child);
+    current = parent;
+    for (unsigned n = 0; n < fork_attempts; n++) {
+        pmm_test_begin((int)n);
+        struct proc *failed = proc_fork();
+        pmm_test_end();
+        if (failed != 0 || file->refs != 1 || vm_translate(old_pt, USER_BASE) != old_code ||
+            pmm_free_page_count() != pages || used_proc_slots() != slots) {
+            panic("[verify] fork rollback at allocation %d", (int)n);
+        }
+    }
+    proc_exit_cleanup();
+    proc_exit_cleanup();
+    proc_free(parent);
+    current = kmain_proc;
+    if (file->used || pmm_free_page_count() != free_start || used_proc_slots() != slots_start) {
+        panic("[verify] final lifecycle accounting");
+    }
+    kprintf("[verify] lifecycle rollback ok exec=%d fork=%d\n", (int)exec_attempts, (int)fork_attempts);
+}
 #endif

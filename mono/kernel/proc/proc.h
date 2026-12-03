@@ -79,6 +79,7 @@ void proc_init(void);
 struct proc *proc_alloc(void);
 void proc_free(struct proc *p);
 struct proc *proc_find(int pid);
+struct proc *proc_at(int index);
 /* 启动时创建的 idle 线程；调度器在没有就绪任务时回退到它。 */
 struct proc *proc_idle(void);
 void proc_dump(void);

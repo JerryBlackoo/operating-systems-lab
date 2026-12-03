@@ -34,6 +34,8 @@ static int pte_is_leaf(uint64_t entry)
 static uint64_t *walk(uint64_t root, uint64_t va, int alloc)
 {
     uint64_t *pt = (uint64_t *)root;
+    uint64_t *created[2];
+    unsigned ncreated = 0;
 
     for (int level = 2; level > 0; level--) {
         uint64_t index = (va >> (12 + 9 * level)) & 0x1ff;
@@ -42,24 +44,34 @@ static uint64_t *walk(uint64_t root, uint64_t va, int alloc)
         if ((entry & PTE_V) != 0 && pte_is_leaf(entry)) {
             /* 中间层已有大页/1GiB 叶表项：不支持在其下再映射 4 KiB 页，
              * 返回失败而不是覆盖该叶表项（避免破坏内核恒等映射）。 */
-            return 0;
+            goto fail;
         }
         if ((entry & PTE_V) == 0) {
             uint64_t page;
             if (!alloc) {
-                return 0;
+                goto fail;
             }
             page = pmm_alloc_page();
             if (page == 0) {
-                return 0;
+                goto fail;
             }
             memset((void *)(uintptr_t)page, 0, PAGE_SIZE);
             pt[index] = ((page >> 12) << PTE_PPN_SHIFT) | PTE_V;
+            created[ncreated++] = &pt[index];
             entry = pt[index];
         }
         pt = pte_table(entry);
     }
     return &pt[(va >> 12) & 0x1ff];
+fail:
+    while (ncreated != 0) {
+        uint64_t *entry = created[--ncreated];
+        uint64_t page = (uint64_t)(uintptr_t)pte_table(*entry);
+        *entry = 0;
+        __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+        pmm_free_page(page);
+    }
+    return 0;
 }
 
 static uint64_t make_pte(uint64_t pa, int perm)
@@ -85,7 +97,7 @@ static int map_leaf(uint64_t root, uint64_t va, uint64_t pa, int perm)
 {
     uint64_t *pte = walk(root, va, 1);
 
-    if (pte == 0) {
+    if (pte == 0 || (*pte & PTE_V) != 0) {
         return -1;
     }
     *pte = make_pte(pa, perm);

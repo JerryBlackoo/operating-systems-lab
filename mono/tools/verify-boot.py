@@ -26,13 +26,14 @@ def verify(args):
     required = [
         b"[mem] selftest: pages returned", b"[vm] selftest map/unmap ok",
         b"[bio] pattern rw ok", b"[sync] prodcons ok count=1000",
+        b"[verify] lifecycle rollback ok exec=", b"[verify] mapping ownership and rollback ok",
     ]
     if args.arch == "riscv":
         required.append(b"faulttest: demand paging and swap ok")
     cursor = 0
     stage = 0
     failure = "timed out"
-    errors = re.compile(rb"FAILED|\[sync\] order error|\[vm\] selftest: .+|mkdir: failed|cat: cannot open")
+    errors = re.compile(rb"FAILED|panic|\[sync\] order error|\[vm\] selftest: .+|mkdir: failed|cat: cannot open")
     try:
         with selectors.DefaultSelector() as sel:
             sel.register(proc.stdout, selectors.EVENT_READ)

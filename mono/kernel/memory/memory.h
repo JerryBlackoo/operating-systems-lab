@@ -37,4 +37,10 @@ void pmm_free_page(uint64_t page_addr);
 void pmm_free_pages(uint64_t page_addr, uint64_t count);
 uint64_t pmm_free_page_count(void);
 
+#ifdef MONO_VERIFY
+/* Boot-only allocation injection, called with interrupts disabled. */
+void pmm_test_begin(int budget);
+unsigned pmm_test_end(void);
+#endif
+
 #endif

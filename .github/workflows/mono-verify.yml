@@ -32,5 +32,5 @@ jobs:
         if: always()
         with:
           name: mono-boot-${{ matrix.arch }}
-          path: mono/build/${{ matrix.arch }}/verify-boot.log
+          path: mono/build/${{ matrix.arch }}-verify/verify-boot.log
           if-no-files-found: ignore

@@ -165,7 +165,7 @@ int arch_vm_map(uint64_t pagetable, uint64_t va, uint64_t pa, int perm)
     int write = (perm & VM_WRITE) != 0;
 
     if ((perm & VM_SECTION) != 0) {
-        if (((uint32_t)va & 0xfffffu) != 0 || ((uint32_t)pa & 0xfffffu) != 0) {
+        if (((uint32_t)va & 0xfffffu) != 0 || ((uint32_t)pa & 0xfffffu) != 0 || l1[(uint32_t)va >> 20] != 0) {
             return -1;
         }
         l1[(uint32_t)va >> 20] = section_desc((uint32_t)pa, 0, user, exec, write);
@@ -178,6 +178,9 @@ int arch_vm_map(uint64_t pagetable, uint64_t va, uint64_t pa, int perm)
             return -1;
         }
         index = ((uint32_t)va >> 12) & 0xffu;
+        if ((l2[index] & 2u) != 0) {
+            return -1;
+        }
         l2[index] = page_desc((uint32_t)pa, user, exec, write);
         clean_range(&l2[index], sizeof(l2[index]));
     }

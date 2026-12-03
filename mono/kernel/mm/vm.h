@@ -18,6 +18,7 @@ uint64_t vm_kernel_pagetable(void);
 /* 新建一个用户页表，复制内核映射。 */
 uint64_t vm_new(void);
 
+/* Install only into an unmapped slot; existing mappings retain ownership. */
 int vm_map(uint64_t pagetable, uint64_t va, uint64_t pa, int perm);
 void vm_unmap(uint64_t pagetable, uint64_t va);
 uint64_t vm_translate(uint64_t pagetable, uint64_t va);

@@ -5,7 +5,8 @@ PYTHON ?= python3
 .DELETE_ON_ERROR:
 ARCH ?= riscv
 
-BUILD_DIR := build/$(ARCH)
+VERIFY ?= 0
+BUILD_DIR := build/$(ARCH)$(if $(filter 1,$(VERIFY)),-verify)
 KERNEL := $(BUILD_DIR)/kernel.elf
 
 # 优先使用系统的 ld.lld，其次 rust-lld，最后 rustup 工具链自带的 rust-lld
@@ -108,7 +109,7 @@ else
 $(error unsupported ARCH=$(ARCH); use ARCH=riscv or ARCH=arm)
 endif
 
-CFLAGS := $(ARCH_CFLAGS) $(COMMON_CFLAGS)
+CFLAGS := $(ARCH_CFLAGS) $(COMMON_CFLAGS) $(if $(filter 1,$(VERIFY)),-DMONO_VERIFY=1)
 DEPFLAGS := -MMD -MP
 LDFLAGS := -nostdlib -Wl,-T,$(LDSCRIPT) -Wl,-Map,$(BUILD_DIR)/kernel.map $(LDFLAGS_EXTRA)
 
@@ -172,8 +173,13 @@ $(BUILD_DIR)/userland_blob.o: $(BUILD_DIR)/userland_blob.S
 run: $(KERNEL)
 	$(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
 
+ifeq ($(VERIFY),1)
 verify: $(KERNEL)
 	$(PYTHON) tools/verify-boot.py --arch $(ARCH) --log $(BUILD_DIR)/verify-boot.log -- $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL)
+else
+verify:
+	$(MAKE) VERIFY=1 ARCH=$(ARCH) verify
+endif
 
 # Absolute linker symbol mirrors the production linker without allocating physical RAM.
 PMM_HOST := build/host/pmm-$(ARCH)

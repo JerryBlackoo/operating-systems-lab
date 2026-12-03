@@ -113,6 +113,35 @@ void vm_selftest(void)
         kprintf("[vm] selftest: no free page table\n");
         return;
     }
+#ifdef MONO_VERIFY
+    uint64_t first = pmm_alloc_page();
+    uint64_t second = pmm_alloc_page();
+    const uint64_t test_va = 0x51000000UL;
+    if (first == 0 || second == 0) {
+        panic("[verify] no pages for VM fixture");
+    }
+    uint64_t before_map = pmm_free_page_count();
+#ifdef PLATFORM_ZYNQ
+    pmm_test_begin(0); /* first ARM small-page mapping needs an L2 table */
+#else
+    pmm_test_begin(1); /* let Sv39 build one intermediate node, then fail */
+#endif
+    int failed_map = vm_map(pt, test_va, first, VM_READ | VM_WRITE);
+    pmm_test_end();
+    if (failed_map == 0 || pmm_free_page_count() != before_map ||
+        vm_translate(pt, test_va) != 0) {
+        panic("[verify] page-table rollback");
+    }
+    if (vm_map(pt, test_va, first, VM_READ | VM_WRITE) != 0 ||
+        vm_map(pt, test_va, second, VM_READ | VM_WRITE) == 0 ||
+        vm_translate(pt, test_va) != first) {
+        panic("[verify] mapping ownership changed");
+    }
+    vm_unmap(pt, test_va);
+    pmm_free_page(first);
+    pmm_free_page(second);
+    kprintf("[verify] mapping ownership and rollback ok\n");
+#endif
     vm_switch(pt);
     vm_selftest_on(pt);
     vm_switch(vm_kernel_pagetable());

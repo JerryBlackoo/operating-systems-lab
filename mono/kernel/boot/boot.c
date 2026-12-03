@@ -66,6 +66,9 @@ void kmain(void)
     disk_sched_selftest();
 
     proc_init();
+#ifdef MONO_VERIFY
+    user_lifecycle_selftest();
+#endif
     proc_dump();
 
     clock_init();
