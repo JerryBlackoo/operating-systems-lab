@@ -27,8 +27,19 @@ struct hart_local {
     void  *current;         /* 不透明：将来指向 sched 的 thread，arch 不解释它 */
 };
 
+/*
+ * 内核 tp 的可信副本（定义在 hart_kernel.c）。
+ *
+ * trap.S 从 U-mode 陷入时必须把 tp 恢复成内核值：硬件不会替我们做这件事，
+ * 而用户完全可以把 tp 改成任意值。若直接带着用户 tp 进 C，clock/sched 里
+ * 形如 hart_local_get()->hartid 的解引用就会踩到用户挑选的地址，变成
+ * S-mode 访存异常并打死整机。这里保存的值只由 hart_set() 写，用户态够不着。
+ */
+extern struct hart_local *hart_kernel_tp;
+
 static inline void hart_set(struct hart_local *h)
 {
+    hart_kernel_tp = h;
     __asm__ volatile("mv tp, %0" : : "r"(h) : "memory");
 }
 
@@ -38,5 +49,8 @@ static inline struct hart_local *hart_local_get(void)
     __asm__ volatile("mv %0, tp" : "=r"(h) : );
     return h;
 }
+
+/* trap.S 在调用 trap_handler 前用这份副本恢复内核 tp（用户 tp 仍在帧里）。 */
+extern struct hart_local *hart_kernel_tp;
 
 #endif /* MICRO_ARCH_RISCV_HART_H */

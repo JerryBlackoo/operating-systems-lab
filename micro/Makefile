@@ -75,6 +75,7 @@ C_SRCS := kernel/boot/boot.c \
           kernel/boot/fdt_initrd.c \
           kernel/boot/bootstrap.c \
           kernel/arch/riscv/sbi.c \
+          kernel/arch/riscv/hart_kernel.c \
           shared/demo.c \
           $(filter %.c,$(MODEL_SRCS))
 

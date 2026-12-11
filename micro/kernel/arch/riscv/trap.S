@@ -25,6 +25,7 @@ trap_install:
     .balign 4
     .globl trap_entry
     .globl trap_return
+    .extern hart_kernel_tp
 
 /* ---------------------------------------------------------------- */
 trap_entry:
@@ -100,6 +101,23 @@ trap_entry:
     sd      t0, 264(sp)
     csrr    t0, stval
     sd      t0, 272(sp)
+
+    /*
+     * 从可信上下文恢复内核 tp。
+     *
+     * 硬件陷入不会改写 tp：从 U-mode 进来时它还是用户的值，而用户完全
+     * 可以把 tp 指到任意地址。此后 clock/sched 等 C 代码会解引用
+     * hart_local_get()，等于让用户挑选内核要读的地址——轻则 S-mode 访存
+     * 异常打死整机。所以进入 C 之前必须换成内核自己的副本。
+     *
+     * 用户 tp 已存进帧偏移 240，trap_return 会照原样还给用户态。
+     * 从 S-mode 陷入时 tp 本来正确，重写一次无害。
+     */
+    la      t0, hart_kernel_tp
+    ld      t0, 0(t0)
+    beqz    t0, .Ltp_ready
+    mv      tp, t0
+.Ltp_ready:
 
     /* trap_handler(tf) -> 下一个要跑的 tf' */
     mv      a0, sp
