@@ -51,7 +51,14 @@ struct vm_port {
     uint32_t (*alloc)(void *);
     void (*clear)(void *, uint32_t frame);
     bool (*map)(void *, uint32_t as, uint64_t va, uint32_t frame, unsigned rights);
-    void (*unmap)(void *, uint32_t as, uint64_t va);
+    /*
+     * 返回是否真的解除了映射。
+     *
+     * 调用方必须处理 false：撤销失败意味着物理页仍映射在目标 AS 上，
+     * 此时若照样删掉驻留页记录并回复 VM_OK，进程会继续读到旧页，
+     * 而 VM 再也不记得这页需要清理。
+     */
+    bool (*unmap)(void *, uint32_t as, uint64_t va);
     void (*unref)(void *, uint32_t frame);
 };
 

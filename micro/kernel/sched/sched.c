@@ -10,6 +10,8 @@
 #include "csr.h"
 #endif
 
+void pager_forget_thread(uint32_t tid) __attribute__((weak));
+
 /*
  * 新线程第一次被调度时，sched() 在关中断状态下把控制权交给
  * thread_bootstrap；由它恢复中断再进入线程入口。这样定时器可以
@@ -282,6 +284,11 @@ static void reap_dead(void)
      * 切换前仍被使用，这里由调度器在安全点统一回收。
      */
     for (int i = 0; i < count; i++) {
+        uint32_t tid = object_get_id(&dead[i]->obj);
+
+        if (pager_forget_thread != 0) {
+            pager_forget_thread(tid);
+        }
         if (dead_as[i] != 0) {
             as_unref(dead_as[i]);
         }
@@ -556,6 +563,7 @@ void thread_exit(void)
 int sched_thread_discard(struct thread *t)
 {
     struct as *as;
+    uint32_t tid;
     uint64_t flags;
 
     if (t == 0) {
@@ -589,12 +597,24 @@ int sched_thread_discard(struct thread *t)
     t->as = 0;
     t->state = THREAD_DEAD;
     t->reaped = true;
+    tid = object_get_id(&t->obj);
     sched_unlock(flags);
 
     if (as != 0 && as == active_as &&
         (current_thread == 0 || current_thread->as != active_as)) {
         as_activate(0);
         active_as = 0;
+    }
+    /*
+     * 与 reap_dead() 保持一致：强制回收的线程同样要让 pager 忘掉它的
+     * pending 记录。
+     *
+     * 跳过这一步时，若该线程正等缺页，VM 回执会查不到线程，看门狗只把
+     * 记录标成 DONE 而不归还 pending 槽——累计 PAGER_MAX_PENDING 次后
+     * 所有后续缺页都被当作 NO_MEMORY 拒绝。
+     */
+    if (pager_forget_thread != 0) {
+        pager_forget_thread(tid);
     }
     if (as != 0) {
         as_unref(as);
@@ -627,23 +647,38 @@ int sched_thread_terminate(struct thread *t)
         return -1;
     }
     if (t->state == THREAD_READY) {
+        /*
+         * READY 线程可能在两处持有资源：
+         *   1. 刚被 ep_reply 唤醒、还带着 async_parked（旧代码会因此
+         *      让下面的 discard 静默拒绝）；
+         *   2. 停在 ABI_IPC_CALL 的 ep_send() 里但已排上运行队列。
+         * 两种情况都必须先跑一遍放弃流程，把在途 reply 与后端引用槽
+         * 归还，再摘除。
+         */
         sched_unlock(flags);
+        if (user_syscall_abandon_async != 0) {
+            user_syscall_abandon_async(t);
+        }
         return sched_thread_discard(t);
     }
     if (t->state == THREAD_BLOCKED) {
-        bool on_syscall = t->async_parked;
-
         /*
          * 跑起来的子进程可能正阻塞在 ep_send/ep_recv/pager 上：直接摘除。
-         * 阻塞在异步 syscall 上时，trap 帧仍被在途 reply 引用；必须先撤销
-         * 那次 reply（否则稍后的 ep_reply 会写进已释放的栈），再摘除。
+         *
+         * 但**只要它还在 syscall 里**就得先放弃：ep_call_deliver() 会阻塞
+         * 在 ep_send()，此时 async_parked 还没置位，reply 的创建引用、
+         * 查询引用和 syscall 的 endpoint 槽都还挂在 TCB 上。若直接 discard，
+         * 这三份资源随栈一起消失——反复终止这类线程会耗尽 8 个后端引用槽，
+         * 之后所有 IPC 都返回 ABI_NO_MEMORY。
+         *
+         * user_syscall_abandon_async() 对「不在 syscall 中」的线程是幂等
+         * 空操作（reply_id 为 0、held 为 0），因此这里无需再区分
+         * async_parked。
          */
-        if (on_syscall && user_syscall_abandon_async != 0) {
-            sched_unlock(flags);
-            user_syscall_abandon_async(t);
-            return sched_thread_discard(t);
-        }
         sched_unlock(flags);
+        if (user_syscall_abandon_async != 0) {
+            user_syscall_abandon_async(t);
+        }
         return sched_thread_discard(t);
     }
     if (t->state == THREAD_RUNNING) {

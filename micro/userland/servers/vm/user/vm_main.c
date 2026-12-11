@@ -203,11 +203,13 @@ static bool u_map(void *ctx, uint32_t as, uint64_t va, uint32_t frame,
     return true;
 }
 
-static void u_unmap(void *ctx, uint32_t as, uint64_t va)
+static bool u_unmap(void *ctx, uint32_t as, uint64_t va)
 {
     (void)ctx;
-    (void)as;
-    (void)va;
+    int64_t st = abi_decode_status(
+        abi_ecall(ABI_VM_UNMAP, (struct abi_regs){{as, va, 0, 0, 0, 0}}));
+
+    return st == ABI_OK;
 }
 
 static void u_unref(void *ctx, uint32_t frame)
@@ -241,6 +243,19 @@ static void register_to_sm(uint32_t sm_send, uint32_t sid)
         }
         abi_ecall(ABI_YIELD, (struct abi_regs){0});
     }
+}
+
+static bool caller_matches_tid(uint32_t reply, uint64_t claimed_tid)
+{
+    uint64_t real_tid = 0;
+
+    if (reply == 0) {
+        return false;
+    }
+    if (user_reply_caller_tid(reply, &real_tid) != ABI_OK) {
+        return false;
+    }
+    return claimed_tid == real_tid;
 }
 
 static unsigned fault_access(unsigned access)
@@ -309,7 +324,26 @@ void vm_start(uint32_t recv_ep, uint32_t ready_send, uint64_t receipt,
             uint64_t va = msg.words[1];
             uint64_t len = msg.words[2];
             unsigned rights = (unsigned)msg.words[3];
-            int result = vm_reserve(&vm, (uint32_t)tid, va, len, rights);
+            int result;
+
+            /*
+             * 区间归属必须绑定内核提供的调用者身份。
+             *
+             * words[0] 是客户端自己填的 tid，谁都能填别人的 tid 去给对方
+             * 登记/撤销映射。真实身份只能用 reply token 向内核查：VM 是
+             * 这条 call 的接收者，reply 的 caller_sid/tid 由内核在 ep_call
+             * 时从 TCB 抄下，与消息内容无关。
+             */
+            if (!caller_matches_tid(msg.reply, tid)) {
+                struct abi_message reply = {
+                    .tag = TAG_VM_ERROR,
+                    .words = {(uint64_t)(int64_t)ABI_DENIED, 0, 0, 0},
+                };
+
+                (void)user_ipc_reply(msg.reply, &reply);
+                continue;
+            }
+            result = vm_reserve(&vm, (uint32_t)tid, va, len, rights);
             struct abi_message reply = {
                 .tag = TAG_VM_RESERVE_OK,
                 .words = {(uint64_t)(int64_t)result, 0, 0, 0},
@@ -328,7 +362,19 @@ void vm_start(uint32_t recv_ep, uint32_t ready_send, uint64_t receipt,
             uint64_t tid = msg.words[0];
             uint64_t va = msg.words[1];
             uint64_t len = msg.words[2];
-            int result = vm_release(&vm, (uint32_t)tid, va, len);
+            int result;
+
+            /* 同 TAG_VM_RESERVE：撤销别人的区间同样要绑定真实调用者。 */
+            if (!caller_matches_tid(msg.reply, tid)) {
+                struct abi_message reply = {
+                    .tag = TAG_VM_ERROR,
+                    .words = {(uint64_t)(int64_t)ABI_DENIED, 0, 0, 0},
+                };
+
+                (void)user_ipc_reply(msg.reply, &reply);
+                continue;
+            }
+            result = vm_release(&vm, (uint32_t)tid, va, len);
             struct abi_message reply = {
                 .tag = TAG_VM_RELEASE_OK,
                 .words = {(uint64_t)(int64_t)result, 0, 0, 0},
@@ -340,6 +386,21 @@ void vm_start(uint32_t recv_ep, uint32_t ready_send, uint64_t receipt,
                 log_release_failed(tid, va, len, result);
             }
             (void)user_ipc_reply(msg.reply, &reply);
+            continue;
+        }
+
+        /*
+         * 线程已被内核回收：清理该 tid 的全部 region 与驻留页。
+         *
+         * 这条 tag 只由内核 reaper 经 ep_post 投递，ABI 侧对用户态一律
+         * 拒绝（见 user_backend.c 的 kernel_only_tag）。因此这里不需要
+         * reply token，也不该尝试查发送者身份——内核投递本来就没有 token。
+         */
+        if (msg.tag == TAG_VM_FORGET_KERNEL) {
+            uint64_t tid = msg.words[0];
+            unsigned dropped = vm_forget(&vm, (uint32_t)tid);
+
+            log_forget(tid, dropped);
             continue;
         }
 
@@ -355,7 +416,8 @@ void vm_start(uint32_t recv_ep, uint32_t ready_send, uint64_t receipt,
              * 清掉任意进程的区间，让对方的缺页全部失败。
              *
              * 身份只能来自内核：`user_reply_caller_sid` 返回的是 ep_call 时
-             * 从 TCB 抄下的 cap_sid，与消息内容无关。
+             * 从 TCB 抄下的 cap_sid，与消息内容无关。没有 reply token 就
+             * 无法证明身份，一律拒绝。
              */
             if (msg.reply == 0 ||
                 user_reply_caller_sid(msg.reply, &caller_sid) != ABI_OK ||
@@ -397,7 +459,10 @@ void vm_start(uint32_t recv_ep, uint32_t ready_send, uint64_t receipt,
             continue;
         }
         if (msg.reply != 0) {
-            /* 缺页是内核 POST（无 reply）；用户不能伪造 fault 走 pager 路径。 */
+            /*
+             * 缺页是内核 POST，不带 reply。带 reply 说明是用户态 SEND/CALL
+             * 伪造的，直接拒绝：否则任何进程都能让 VM 给别人的 AS 补页。
+             */
             struct abi_message reply = {
                 .tag = TAG_VM_ERROR,
                 .words = {(uint64_t)(int64_t)ABI_BAD_ARG, 0, 0, 0},

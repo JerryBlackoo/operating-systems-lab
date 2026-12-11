@@ -94,10 +94,23 @@ enum vm_result vm_release(struct vm *vm, uint32_t as, uint64_t lo, uint64_t len)
         if (region->as != as || region->lo != lo || region->hi != hi)
             continue;
 
+        /*
+         * 先逐页撤销映射，**全部成功**才删记录。
+         *
+         * 旧实现忽略 unmap 的返回值：若某一页解除失败（例如权限不足或
+         * 该页已不在页表里），驻留页记录照样被清掉、区间照样归还，函数
+         * 还回 VM_OK。结果是物理页仍映射着，而 VM 再也不记得它需要清理，
+         * 进程退出时也不会再有人回收。
+         *
+         * 这里改为：任一页失败就保留全部记录并返回 VM_MAP_ERROR，让调用者
+         * 看到真实结果；已成功撤销的页保持已撤销状态（重复 unmap 幂等），
+         * 下次重试会跳过它们。
+         */
         for (unsigned j = 0; j < VM_PAGES; j++) {
             struct vm_page *page = &vm->pages[j];
             if (page->as == as && lo <= page->va && page->va < hi) {
-                vm->port->unmap(vm->port->ctx, as, page->va);
+                if (!vm->port->unmap(vm->port->ctx, as, page->va))
+                    return VM_MAP_ERROR;
                 *page = (struct vm_page){0};
             }
         }
@@ -114,11 +127,18 @@ unsigned vm_forget(struct vm *vm, uint32_t as)
     if (vm == 0 || as == 0) {
         return 0;
     }
+    /*
+     * 进程已退出，这里**必须**清记录而不能因 unmap 失败提前返回：
+     * AS 正在销毁，残留的 page 槽位会让 VM 在后续 400 页内耗尽 VM_PAGES。
+     * 失败只可能来自「页本来就不在页表里」，此时记录确实该丢。
+     * 与 vm_release() 的语义差异是刻意的：那边是进程仍在运行、需要
+     * 如实上报；这里是终态清理，无条件回收。
+     */
     for (unsigned i = 0; i < VM_PAGES; i++) {
         struct vm_page *page = &vm->pages[i];
 
         if (page->as == as) {
-            vm->port->unmap(vm->port->ctx, as, page->va);
+            (void)vm->port->unmap(vm->port->ctx, as, page->va);
             *page = (struct vm_page){0};
         }
     }
