@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""交互烟雾测试：逐条执行 shell 命令，校验完整输出（含输出未被交错的检查）。"""
+"""交互烟雾测试：逐条执行 shell 命令，校验完整输出（含输出未被交错的检查）。
+
+所有路径都由本文件位置推导：在临时快照/别的 checkout 里跑 check 时，必须
+测到那一份树自己的 kernel.elf 与运行镜像，不能退回到某个硬编码工作树里
+遗留的旧构建产物。
+"""
 import os
 import re
 import subprocess
@@ -7,16 +12,20 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path("/home/jerry/Projects/from-scratch/operating-systems-lab/micro")
+ROOT = Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
+
+IMAGE = ROOT / "build" / "micro-root-run.img"
+INITRD = ROOT / "build" / "user" / "initrd.img"
+KERNEL = ROOT / "build" / "riscv" / "kernel.elf"
 
 cmd = [
     "qemu-system-riscv64", "-machine", "virt", "-m", "128M", "-smp", "1",
     "-nographic", "-monitor", "none", "-bios", "default",
-    "-drive", "file=build/micro-root-run.img,if=none,format=raw,readonly=on,id=d0",
+    "-drive", f"file={IMAGE},if=none,format=raw,readonly=on,id=d0",
     "-device", "virtio-blk-device,drive=d0",
-    "-initrd", "build/user/initrd.img",
-    "-kernel", "build/riscv/kernel.elf",
+    "-initrd", str(INITRD),
+    "-kernel", str(KERNEL),
 ]
 proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT, bufsize=0)
