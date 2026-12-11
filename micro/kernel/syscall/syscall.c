@@ -115,7 +115,24 @@ static const struct syscall_entry table[MICRO_ABI_MAX_NR + 1] = {
     /* 策略层在 U-mode：原始块读只有块号/用户地址/块数。 */
     [ABI_BLOCK_READ]       = {3, false, true, SYSCALL_NONE, 0, 0, handle_none},
     [ABI_BLOCK_INFO]       = {0, false, true, SYSCALL_NONE, 0, 0, handle_none},
+    [ABI_VM_UNMAP]         = {2, false, false, SYSCALL_NONE, 0, 0, handle_none},
 };
+
+void syscall_call_release_held(struct syscall_call *call)
+{
+    const struct syscall_backend *port;
+
+    if (call == 0) {
+        return;
+    }
+    port = call->backend;
+    if (port == 0) {
+        return;
+    }
+    while (call->held > 0) {
+        port->release(port->ctx, call->request.refs[--call->held]);
+    }
+}
 
 static const struct syscall_entry *entry_for(enum abi_number nr)
 {
@@ -194,6 +211,20 @@ static enum syscall_phase finish(struct syscall_call *call, enum syscall_phase p
     }
     while (call->held)
         port->release(port->ctx, call->request.refs[--call->held]);
+    /*
+     * 回复已经写回 trap 帧，此刻该线程不再持有任何在途 reply：
+     * 必须同步清掉 async_parked，否则这个刚被唤醒的 READY 线程会一直
+     * 挂着「不可摘除」的标志直到它下次自己运行。
+     *
+     * sched_thread_discard() 见到 async_parked 会拒绝；而在「回复完成 →
+     * 线程被调度」这段窗口里，若对它调用强制终止，终止接口的 READY 分支
+     * 会直接走 discard，于是整次终止静默失败。调用者在这里持
+     * sched_lock（syscall_resume/ep_destroy 路径都是），所以直接清标志
+     * 与 discard 的读取互斥。
+     */
+    if (call->waiting_thread != 0) {
+        call->waiting_thread->async_parked = false;
+    }
     call->waiting_thread = 0;
     call->async_reply_id = 0;
     call->async_ipc_done = false;

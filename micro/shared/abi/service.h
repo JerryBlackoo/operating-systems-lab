@@ -80,6 +80,16 @@ enum ipc_service_tag {
      * 没有这条消息，任何崩溃或被杀掉的进程都会把自己用过的槽位永久占住。
      */
     TAG_VM_FORGET = 0x708,
+    /*
+     * 线程回收通知：words[0]=tid。**仅内核可发**（内核 reaper 在线程真正
+     * 释放时用 ep_post 投递，ABI 侧对用户态一律拒绝）。
+     *
+     * 与 TAG_VM_FORGET 分开的原因：VM 必须能区分「PM 说这个进程退出了」
+     * 和「内核说这个线程没了」。两者都写 words[0]=tid 且都不带 reply，
+     * 用同一 tag 时无法从消息内容判断来源；独立 tag 让用户态即使伪造
+     * TAG_VM_FORGET 也清不掉别人的区间。
+     */
+    TAG_VM_FORGET_KERNEL = 0x709,
 };
 
 #endif

@@ -6,6 +6,7 @@
 #include "console/console.h"
 #include "demo.h"
 #include "ipc/ipc.h"
+#include "abi/service.h"
 #include "kernel_spawn.h"
 #include "sbi.h"
 #include "sched.h"
@@ -14,6 +15,7 @@
 #include "memory.h"
 #include "object.h"
 #include "pager/pager.h"
+#include "syscall.h"
 
 #define USER_BACKEND_REFS 8
 
@@ -123,6 +125,28 @@ static ipc_message ipc_from_abi(const struct abi_regs *args)
         msg.words[i] = args->a[i + 2];
     }
     return msg;
+}
+
+/*
+ * 只允许内核自己投递的消息 tag。
+ *
+ * 用户态没有任何可信途径证明「我是内核」，所以这些 tag 必须在系统调用
+ * 边界拦住：这里是唯一同时握有内核签发的调用者身份（request->caller）
+ * 和未被用户篡改的消息内容的地方。
+ *
+ *   TAG_VM_FAULT          —— 缺页通知，只由 pager 经 ep_post 投递。
+ *   TAG_VM_FORGET_KERNEL  —— 线程回收通知，只由内核 reaper 投递。
+ *
+ * 注意两点：
+ *   1. 不能按 tag 在 ep_send 里一律拒绝——PM 也需要发 TAG_VM_FORGET，
+ *      而 ep_send 看不到「谁发的」。
+ *   2. 不能用「有没有 reply token」当来源证明——普通 SEND 同样没有
+ *      reply，`reply == 0` 本身不能说明消息来自内核。所以内核侧投递用
+ *      一个用户态发不出去的独立 tag，而不是复用 PM 的 tag。
+ */
+static bool kernel_only_tag(uint32_t tag)
+{
+    return tag == TAG_VM_FAULT || tag == TAG_VM_FORGET_KERNEL;
 }
 
 static struct abi_message abi_from_ipc(const ipc_message *msg, uint32_t reply)
@@ -245,6 +269,10 @@ static enum syscall_phase user_backend_invoke(void *ctx,
             *status = ABI_BAD_HANDLE;
             break;
         }
+        if (kernel_only_tag(msg.tag)) {
+            *status = ABI_DENIED;
+            break;
+        }
         *status = ipc_error_to_abi(
             ep_send((struct endpoint *)first->payload, &msg));
         break;
@@ -255,6 +283,10 @@ static enum syscall_phase user_backend_invoke(void *ctx,
 
         if (first == NULL) {
             *status = ABI_BAD_HANDLE;
+            break;
+        }
+        if (kernel_only_tag(msg.tag)) {
+            *status = ABI_DENIED;
             break;
         }
 #if defined(MICRO_POST_BOOT_RESIDENT) && MICRO_POST_BOOT_RESIDENT &&          \
@@ -720,17 +752,66 @@ static enum syscall_phase user_backend_invoke(void *ctx,
             *status = ABI_DENIED;
             break;
         }
-        if (ipc_reply_caller_sid((uint32_t)request->args.a[0], &sid) != IPC_OK) {
-            *status = ABI_BAD_HANDLE;
+        {
+            uint32_t caller_tid = 0;
+
+            if (ipc_reply_caller_sid((uint32_t)request->args.a[0], &sid) != IPC_OK) {
+                *status = ABI_BAD_HANDLE;
+                break;
+            }
+            (void)ipc_reply_caller_tid((uint32_t)request->args.a[0], &caller_tid);
+            *status = ABI_OK;
+            if (result != NULL) {
+                *result = (struct abi_message){
+                    .tag = 0,
+                    .reply = 0,
+                    .words = {sid, caller_tid, 0, 0},
+                };
+            }
+        }
+        break;
+    }
+
+    case ABI_VM_UNMAP: {
+        struct object *obj;
+        struct thread *target;
+
+        if (request->caller != SERVICE_SID_VM) {
+            *status = ABI_DENIED;
             break;
         }
-        *status = ABI_OK;
-        if (result != NULL) {
-            *result = (struct abi_message){
-                .tag = 0,
-                .reply = 0,
-                .words = {sid, 0, 0, 0},
-            };
+        if (!abi_page_aligned(request->args.a[1])) {
+            *status = ABI_BAD_ARG;
+            break;
+        }
+        obj = object_lookup((uint32_t)request->args.a[0], OBJ_THREAD);
+        if (obj == 0) {
+            *status = ABI_BAD_ARG;
+            break;
+        }
+        target = (struct thread *)obj;
+        if (target->as == 0) {
+            object_unref(obj);
+            *status = ABI_BAD_ARG;
+            break;
+        }
+        if (!cap_vm_can_map_as(target->as)) {
+            object_unref(obj);
+            *status = ABI_DENIED;
+            break;
+        }
+        {
+            /*
+             * 用 as_unmap_user()：只允许撤销 PTE_U 的用户页。
+             * as_unmap() 本身允许撤非拥有映射（内核清理用），直接暴露给
+             * 这个 ABI 会让用户态拆掉 UART/PLIC/virtio 的 supervisor-only
+             * 设备窗口。
+             */
+            int mrc =
+                as_unmap_user(target->as, (vaddr_t)request->args.a[1]);
+
+            object_unref(obj);
+            *status = mem_error_to_abi(mrc);
         }
         break;
     }
@@ -828,4 +909,14 @@ void user_syscall_abandon_async(struct thread *t)
     if (reply_id != 0) {
         ep_call_cancel_async(reply_id);
     }
+    /*
+     * 关键：无论线程身处哪个阶段，都要把后端引用槽还回去。
+     *
+     * ep_call_deliver() 会阻塞在 ep_send()，此时 async_parked 尚未置位、
+     * async_reply_id 也已写入；旧实现只在 async_parked 为真时才走这条路，
+     * 于是「交付前被终止」的线程会连 reply 的创建/查询引用和 syscall 的
+     * endpoint 槽一起泄漏。这里无条件调用——对不在 syscall 中的线程，
+     * held 为 0，是空操作。
+     */
+    syscall_call_release_held(call);
 }
