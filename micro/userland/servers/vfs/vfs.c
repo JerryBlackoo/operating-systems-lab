@@ -121,6 +121,7 @@ static enum vfs_result resolve_component(struct vfs *vfs, uint32_t parent, const
     if (d) {
         if (d->negative) {
             vfs->dcache.negative_hits++;
+            dentry_touch(vfs, d);
             return VFS_NOT_FOUND;
         }
         vfs->dcache.hits++;

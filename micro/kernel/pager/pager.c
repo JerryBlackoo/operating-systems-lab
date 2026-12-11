@@ -119,6 +119,22 @@ void pager_vm_ready(void)
     vm_ready = true;
 }
 
+void pager_forget_thread(uint32_t tid)
+{
+    ipc_message msg = {0};
+
+    if (vm_ep == 0 || tid == 0) {
+        return;
+    }
+    /*
+     * 用内核专用 tag：VM 据此知道这条消息不是用户态伪造的。内核侧没有
+     * reply token 可以自证身份，所以来源必须由 tag 本身区分。
+     */
+    msg.tag = TAG_VM_FORGET_KERNEL;
+    msg.words[0] = tid;
+    (void)ep_post(vm_ep, &msg);
+}
+
 static struct pager_pending *pending_add(uint64_t tid, uint64_t va,
                                          uint64_t as_id)
 {

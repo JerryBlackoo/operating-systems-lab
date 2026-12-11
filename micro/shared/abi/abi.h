@@ -94,9 +94,11 @@ enum abi_number {
      * extent 边界；内核不解释这些值，只是如实上报驱动探测结果。
      */
     ABI_BLOCK_INFO = 28,
+    /* M6：仅 VM 服务可在已授权 AS 上解除一页映射（vm_release 路径）。 */
+    ABI_VM_UNMAP = 29,
 };
 
-#define MICRO_ABI_MAX_NR ABI_BLOCK_INFO
+#define MICRO_ABI_MAX_NR ABI_VM_UNMAP
 
 enum abi_status {
     ABI_OK = 0,

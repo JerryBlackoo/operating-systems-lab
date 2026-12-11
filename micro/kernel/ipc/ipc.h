@@ -31,6 +31,7 @@
 #define IPC_MSG_WORDS THREAD_MSG_WORDS
 #define IPC_MSG_BYTES (IPC_MSG_WORDS * 8)
 
+
 enum ipc_status {
     IPC_OK = 0,
     IPC_PENDING = 1,
@@ -77,12 +78,23 @@ struct reply {
      * 服务端用 ipc_reply_caller_sid() 查它，从而不必相信消息里自称的 sid。
      */
     uint8_t caller_sid;
+    /* 发起 ep_call 的线程 object id，供 VM 等服务校验自称 tid。 */
+    uint32_t caller_tid;
     /*
      * 消息交付给接收者时记下接收者的 cap_sid。ep_reply_from() 只接受
      * owner 本人的回复，避免任意进程拿猜测/窃取的 reply_id 抢答别人的
      * 请求（reply token 本身只是 bearer 值，不是能力）。
      */
     uint8_t owner_sid;
+    /*
+     * 实际取走这条请求的线程 object id（0 = 尚未交付）。
+     *
+     * 与 owner_sid 分开的原因：同一服务里多个线程共享同一个 sid，sid 只能
+     * 判断「是不是这个服务」，判断不了「是不是这个线程」。接收者线程退出
+     * 时，ipc_release_thread() 必须能按线程精确找到它持有的在途 reply，
+     * 否则调用者会永远等不到回复。
+     */
+    uint32_t owner_tid;
     bool done;
     bool aborted;
     bool used;
@@ -159,6 +171,7 @@ int ep_reply(uint32_t reply_id, const ipc_message *msg);
  * 用途：服务端（SM）需要知道"谁在请求"时只能靠这个，不能靠消息里的字段。
  */
 int ipc_reply_caller_sid(uint32_t reply_id, uint8_t *sid);
+int ipc_reply_caller_tid(uint32_t reply_id, uint32_t *tid);
 
 /*
  * 线程销毁钩子：把该线程从所有 endpoint 队列和 reply 所有者记录里清掉。
@@ -166,7 +179,14 @@ int ipc_reply_caller_sid(uint32_t reply_id, uint8_t *sid);
  * 阻塞在 ep_send 的线程把消息体存在自己的 TCB 里，接收者会直接读它；
  * 线程被强制终止时必须先撤销这些引用，否则接收者会读到已回收线程的
  * 内存。由 sched 的 thread_destroy 通过弱符号调用。
+ *
+ * 除队列外，本函数还负责：若退出线程**作为接收者**取走了某条请求却
+ * 还没回复，就把该 reply 标记 aborted 并唤醒调用者——否则调用者会
+ * 永久挂起（endpoint 仍存活时 ep_destroy 不会跑）。
  */
 void ipc_release_thread(struct thread *t);
+
+/* 自检/观测接口；不是用户 ABI。 */
+uint32_t ipc_live_replies(void);
 
 #endif /* MICRO_KERNEL_IPC_H */

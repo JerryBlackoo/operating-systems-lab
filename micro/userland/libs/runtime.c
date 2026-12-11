@@ -152,6 +152,19 @@ int64_t user_reply_caller_sid(uint32_t reply, uint8_t *sid)
     return st;
 }
 
+int64_t user_reply_caller_tid(uint32_t reply, uint64_t *tid)
+{
+    struct abi_message result = {0};
+    int64_t st = abi_decode_result(
+        abi_ecall(ABI_REPLY_CALLER_SID, (struct abi_regs){{reply, 0, 0, 0, 0, 0}}),
+        &result);
+
+    if (st == ABI_OK && tid != NULL) {
+        *tid = result.words[1];
+    }
+    return st;
+}
+
 __attribute__((weak)) void *memcpy(void *dst, const void *src, size_t n)
 {
     uint8_t *out = dst;

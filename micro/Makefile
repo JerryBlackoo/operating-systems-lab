@@ -75,6 +75,7 @@ C_SRCS := kernel/boot/boot.c \
           kernel/boot/fdt_initrd.c \
           kernel/boot/bootstrap.c \
           kernel/arch/riscv/sbi.c \
+          kernel/arch/riscv/hart_kernel.c \
           shared/demo.c \
           $(filter %.c,$(MODEL_SRCS))
 
@@ -204,14 +205,44 @@ initrd: user
 		$(USER_INIT) $(USER_SM) $(USER_PM) $(USER_FS) $(USER_CONSOLE) $(USER_SHELL) \
 		$(USER_VM) $(USER_HEAPTEST) $(USER_HEAPTEST2)
 
+# 默认根镜像只在**缺失**时生成。mke2fs 的 -F 会重建整个文件系统，所以
+# 不能把 fs-image 挂成 run 的常规前置：那样每次 run 都会把用户自定义过的
+# 镜像（例如手工写进的 /motd）覆盖回默认内容。要重建默认镜像请显式执行
+# `make fs-image`。
+$(FS_IMAGE):
+	@mkdir -p $(@D)
+	python3 tools/mkext4image.py $@
+
+# 显式重建默认镜像（会覆盖 $(FS_IMAGE)）。
 fs-image:
 	python3 tools/mkext4image.py $(FS_IMAGE)
 
-$(FS_IMAGE_RUN): $(FS_IMAGE)
-	cp -f $(FS_IMAGE) $(FS_IMAGE_RUN)
+# 给验收脚本用：只保证「可只读挂载的运行镜像存在」，不重建成默认内容。
+# 若 $(FS_IMAGE) 缺失会按上面的规则生成一份默认镜像；已存在的自定义镜像
+# 原样复制，不会被 mke2fs 覆盖。
+#
+# 用 FORCE + 内容比较，而不是纯时间戳依赖：
+#   - 指定的 $(FS_IMAGE) 可能比 $(FS_IMAGE_RUN) **更旧**（例如切回上一份
+#     镜像做对照），纯 mtime 规则会认为 run 镜像更新而跳过复制，QEMU 于是
+#     挂载了上一份内容；
+#   - 内容不同就必须更新，因此 $(FS_IMAGE_RUN) 也声明为 .PHONY 之外的
+#     force 目标，靠 cmp 决定是否真的写盘。
+$(FS_IMAGE_RUN): FORCE $(FS_IMAGE)
+	@mkdir -p $(@D)
+	@if [ -f $@ ] && cmp -s $(FS_IMAGE) $@; then \
+		:; \
+	else \
+		cp -f $(FS_IMAGE) $@; \
+	fi
+
+.PHONY: FORCE
+FORCE:
+
+.PHONY: fs-run-image
+fs-run-image: $(FS_IMAGE_RUN)
 
 ifeq ($(BOOT_SELECTED),capability)
-run: fs-image user initrd $(KERNEL) $(FS_IMAGE_RUN)
+run: user initrd $(KERNEL) $(FS_IMAGE_RUN)
 	timeout $(QEMU_TIMEOUT) $(QEMU) $(SYSTEM_QEMUFLAGS) -initrd $(INITRD) -kernel $(KERNEL)
 else
 run: $(KERNEL)

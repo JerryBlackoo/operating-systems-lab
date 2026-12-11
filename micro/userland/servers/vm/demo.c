@@ -79,7 +79,7 @@ static bool fake_map(void *ctx, uint32_t as, uint64_t va, uint32_t frame, unsign
     return false;
 }
 
-static void fake_unmap(void *ctx, uint32_t as, uint64_t va)
+static bool fake_unmap(void *ctx, uint32_t as, uint64_t va)
 {
     struct fake_memory *m = ctx;
     for (unsigned i = 0; i < FAKE_MAPPINGS; i++) {
@@ -87,10 +87,11 @@ static void fake_unmap(void *ctx, uint32_t as, uint64_t va)
             m->unmaps++;
             fake_unref(ctx, m->mapped[i].frame);
             m->mapped[i] = (struct vm_page){0};
-            return;
+            return true;
         }
     }
-    CHECK(false);
+    /* 该 VA 本来就没映射：返回 false 让 vm_release 如实上报。 */
+    return false;
 }
 
 static const struct vm_port fake_port = {
@@ -334,11 +335,15 @@ static bool kernel_map(void *ctx, uint32_t as, uint64_t va, uint32_t frame, unsi
     return as_map(space, va, (pfn_t)frame, (int)rights | MEM_U) == MEM_OK;
 }
 
-static void kernel_unmap(void *ctx, uint32_t as, uint64_t va)
+static bool kernel_unmap(void *ctx, uint32_t as, uint64_t va)
 {
     struct kernel_memory *memory = ctx;
     struct as *space = kernel_space(memory, as);
-    CHECK(space != NULL && as_unmap(space, va) == MEM_OK);
+
+    if (space == NULL) {
+        return false;
+    }
+    return as_unmap(space, va) == MEM_OK;
 }
 
 static void kernel_unref(void *ctx, uint32_t frame)

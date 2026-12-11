@@ -42,5 +42,7 @@ int64_t pager_fail(uint64_t fault_tid, int64_t status);
  */
 bool pager_authorize_map(uint64_t fault_tid, uint64_t va, uint64_t as_id);
 
+/* 线程退出时排队通知 VM 释放该 tid 的区间（内核 ep_post，reply=0）。 */
+void pager_forget_thread(uint32_t tid);
 
 #endif

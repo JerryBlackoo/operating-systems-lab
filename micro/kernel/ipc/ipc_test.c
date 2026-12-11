@@ -409,6 +409,26 @@ static void test_reply_owner_check(void)
         assert(ep_reply_from(owner, rid, &out) != IPC_OK);
     }
 
+    /*
+     * 请求尚未交付时 owner_sid 还是 0（没人认领这条 call）。
+     *
+     * 早期实现写成「owner_sid != 0 才校验」，于是这个窗口里任何 sid 都能
+     * 抢答——等于把「消息还在队列里」变成「谁先猜中 reply_id 谁就能回复」。
+     * 用户态回复必须以 owner 已绑定为前提，否则一律拒绝。
+     */
+    {
+        uint32_t rid = 0;
+
+        assert(ep_call_open(ep, &rid) == IPC_OK);
+        /* 既没有 send 也没有 recv：owner 未绑定。 */
+        out = make_message(0x93);
+        assert(ep_reply_from(1, rid, &out) == IPC_EINVAL);
+        assert(ep_reply_from(7, rid, &out) == IPC_EINVAL);
+        assert(ep_reply_from(9, rid, &out) == IPC_EINVAL);
+        /* 内核内部回复不受此限（pager 等自有 reply 走 ep_reply）。 */
+        assert(ep_reply(rid, &out) == IPC_OK);
+    }
+
     ep_unref(ep);
     printf("ipc: reply owner check ok\n");
 }
@@ -443,6 +463,60 @@ static void test_thread_release_unlinks_queues(void)
     printf("ipc: thread release unlinks queues ok\n");
 }
 
+/*
+ * 接收者退出：它已取走但尚未回复的 call 必须被取消，否则调用者永久挂起。
+ *
+ * 这是第三轮复审第 2 项（P1）。此前的 ipc_release_thread() 只处理
+ * 「退出线程作为调用者」的记录，endpoint 仍存活时没有任何路径唤醒调用者。
+ *
+ * 全流程在宿主上顺序执行，不依赖真实阻塞：
+ *   1. ep_call_open 打开 call，ep_post 把请求排进 endpoint；
+ *   2. receiver 用 ep_recv 取走请求（owner_sid / owner_tid 绑定到它）；
+ *   3. 模拟 receiver 线程销毁 → ipc_release_thread(receiver)；
+ *   4. 断言该 reply 已失效（后续回复被拒）且槽位已归还。
+ */
+static void test_receiver_exit_aborts_inflight_reply(void)
+{
+    struct endpoint *ep = ep_create();
+    ipc_message msg = make_message(0x95);
+    ipc_message got;
+    ipc_message out;
+    uint32_t rid = 0;
+    uint32_t live_before;
+    uint32_t live_after;
+
+    assert(ep != 0);
+    sched_bootstrap(sender);
+
+    /* 1. 打开 call 并把请求排进 endpoint（避免 ep_send 的 rendezvous）。 */
+    assert(ep_call_open(ep, &rid) == IPC_OK);
+    assert(rid != 0);
+    msg.reply_id = rid;
+    assert(ep_post(ep, &msg) == IPC_OK);
+    live_before = ipc_live_replies();
+
+    /* 2. receiver 取走请求，成为该 reply 的 owner。 */
+    sched_bootstrap(receiver);
+    assert(ep_recv(ep, &got) == IPC_OK);
+    assert(got.reply_id == rid);
+
+    /* 3. receiver 线程退出。 */
+    ipc_release_thread(receiver);
+
+    /*
+     * 4. 断言：
+     *    - 该 reply 不再可用（aborted 或已销毁，回复一律被拒）；
+     *    - 存活的 reply 数下降，说明创建引用已归还、槽位已释放。
+     */
+    out = make_message(0x96);
+    assert(ep_reply_from(receiver->cap_sid, rid, &out) != IPC_OK);
+    live_after = ipc_live_replies();
+    assert(live_after < live_before);
+
+    ep_unref(ep);
+    printf("ipc: receiver exit aborts inflight reply ok\n");
+}
+
 int main(void)
 {
     setup();
@@ -461,6 +535,7 @@ int main(void)
     test_reply_open_slot_reuse();
     test_reply_owner_check();
     test_thread_release_unlinks_queues();
+    test_receiver_exit_aborts_inflight_reply();
 
     printf("ipc: all tests passed\n");
     return 0;

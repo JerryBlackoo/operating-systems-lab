@@ -94,4 +94,7 @@ bool syscall_resume(struct syscall_call *call, int64_t status, struct abi_messag
 /* resident 路径：在返回用户态前阻塞，直到 syscall_resume 写完 trap 帧。 */
 void syscall_wait_park(struct syscall_call *call);
 
+/* 放弃在途 syscall 时释放在途 acquire 引用（强制终止路径）。 */
+void syscall_call_release_held(struct syscall_call *call);
+
 #endif

@@ -13,7 +13,7 @@ CFLAGS := --target=riscv64-unknown-elf -march=rv64imac_zicsr_zifencei \
           -DARCH_SELFTEST=1 -mabi=lp64 -mcmodel=medany -ffreestanding -fno-builtin \
           -fno-stack-protector -fno-pie -fno-asynchronous-unwind-tables \
           -fno-unwind-tables -nostdlib -O2 -g -Wall -Wextra -MMD -MP -I.
-OBJS := $(addprefix $(BUILD_DIR)/,selftest.o trap.o sbi.o boot_asm.o trap_asm.o context_asm.o)
+OBJS := $(addprefix $(BUILD_DIR)/,selftest.o trap.o sbi.o hart_kernel.o boot_asm.o trap_asm.o context_asm.o)
 
 .DEFAULT_GOAL := all
 .PHONY: all run clean
@@ -33,6 +33,10 @@ $(BUILD_DIR)/%.o: %.c
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/%_asm.o: %.S
+	@mkdir -p $(@D)
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/hart_kernel.o: hart_kernel.c
 	@mkdir -p $(@D)
 	$(CLANG) $(CFLAGS) -c $< -o $@
 

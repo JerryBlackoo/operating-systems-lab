@@ -37,7 +37,7 @@ SOURCES := $(MODEL_FILES_$(DEMO)) $(MODEL_SUPPORT_$(DEMO))
 C_SRCS := $(filter %.c,$(SOURCES))
 ASM_SRCS := $(filter %.S,$(SOURCES))
 OBJS := $(addprefix $(BUILD_DIR)/,$(C_SRCS:.c=.o) $(patsubst %.S,%_asm.o,$(ASM_SRCS)) \
-        demo_support.o boot_rv.o trap_rv.o context_rv.o sbi.o)
+        demo_support.o boot_rv.o trap_rv.o context_rv.o sbi.o hart_kernel.o)
 
 .DEFAULT_GOAL := all
 .PHONY: all run clean
@@ -63,6 +63,10 @@ $(BUILD_DIR)/demo_support.o: $(SHARED)/demo.c
 	$(CLANG) $(MODEL_FLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/sbi.o: $(ARCH_DIR)/sbi.c
+	@mkdir -p $(@D)
+	$(CLANG) $(MODEL_FLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/hart_kernel.o: $(ARCH_DIR)/hart_kernel.c
 	@mkdir -p $(@D)
 	$(CLANG) $(MODEL_FLAGS) $(CFLAGS) -c $< -o $@
 

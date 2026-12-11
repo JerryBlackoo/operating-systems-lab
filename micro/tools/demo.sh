@@ -52,16 +52,31 @@ def run_make(*targets):
         sys.exit(r.returncode)
 
 
-print("[demo] build kernel + user + initrd + fs-image")
-run_make("fs-image")
+print("[demo] build kernel + user + initrd")
 run_make("all")
+run_make("user")
 run_make("initrd")
-(ROOT / "build" / "micro-root-run.img").write_bytes(
-    (ROOT / "build" / "micro-root.img").read_bytes()
-)
+# shell_smoke / shell_stress 只读挂载 build/micro-root-run.img，本脚本
+# 不再负责生成它（那会用默认内容覆盖用户镜像）。缺失时这里补一份，
+# 已存在则原样保留。
+run_make("fs-run-image")
+
+# 验收用的是**临时**根镜像：这里必须重建一份已知内容，才能拿 /motd 的
+# SHA 做断言。绝不能写 build/micro-root.img —— 那是用户可能手工改过的
+# 共享镜像，验收脚本把它覆盖掉和 `make run` 覆盖它一样是破坏性的。
+#
+# 因此本脚本不复用 Makefile 的 fs-image 目标，而是显式生成到独立路径。
+scratch_image = ARTIFACTS / "demo-root.img"
+gen = subprocess.run([sys.executable, str(ROOT / "tools" / "mkext4image.py"),
+                      str(scratch_image)],
+                     cwd=ROOT, capture_output=True, text=True)
+if gen.returncode != 0:
+    print(f"[demo] image generation failed rc={gen.returncode}\n{gen.stderr}")
+    sys.exit(gen.returncode)
 EXPECTED_SHA = hashlib.sha256(
-    (ROOT / "build" / "micro-motd.txt").read_bytes()).hexdigest()
+    (scratch_image.parent / "micro-motd.txt").read_bytes()).hexdigest()
 print(f"[demo] expected motd sha256={EXPECTED_SHA}")
+print(f"[demo] scratch image: {scratch_image.relative_to(ROOT)}")
 
 QEMU = os.environ.get("QEMU", "qemu-system-riscv64")
 boot_timeout = float(os.environ.get("MICRO_BOOT_TIMEOUT", "30"))
@@ -70,7 +85,7 @@ step_timeout = float(os.environ.get("MICRO_STEP_TIMEOUT", "20"))
 cmd = [
     QEMU, "-machine", "virt", "-m", "128M", "-smp", "1", "-nographic",
     "-monitor", "none", "-bios", "default",
-    "-drive", "file=build/micro-root-run.img,if=none,format=raw,readonly=on,id=d0",
+    "-drive", f"file={scratch_image},if=none,format=raw,readonly=on,id=d0",
     "-device", "virtio-blk-device,drive=d0",
     "-initrd", "build/user/initrd.img",
     "-kernel", "build/riscv/kernel.elf",

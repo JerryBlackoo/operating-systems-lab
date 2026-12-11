@@ -46,6 +46,14 @@ int cap_as_bind(struct as *as)
     if (cap_object_create(&cap_as_type, as, &oid) != CAP_OK) {
         return CAP_E_NOMEM;
     }
+    /*
+     * 内核持有生命周期引用：AS 存活期间这个 oid 不得被复用，否则
+     * cap_as_release() 的 cap_purge_oid(oid) 会按编号摘掉别的对象的句柄。
+     */
+    if (cap_object_hold(oid) != CAP_OK) {
+        (void)cap_object_discard(oid);
+        return CAP_E_NOMEM;
+    }
     as->cap_oid = oid;
     return CAP_OK;
 }
@@ -68,6 +76,26 @@ void cap_as_release(struct as *as)
     }
     oid = (cap_oid_t)as->cap_oid;
     as->cap_oid = 0;
+    /*
+     * 先把所有主体的槽位摘掉，再放弃内核引用。
+     *
+     * VM 在进程存活期间持有该 AS 的 MAP 权（cap_vm_ensure_as_map /
+     * ABI_VM_GRANT_AS 装的），PM 还持有 GRANT 源。只要还有任何一条 cap
+     * 指向它，cap_object_discard() 就返回 CAP_E_BUSY 并把对象原样留下：
+     * 64 个对象槽会被退出进程逐个吃掉，最终新进程 spawn 时
+     * cap_as_bind() 失败。所以这里不能指望 discard 自己清理引用。
+     *
+     * 身份校验：cap_as_bind() 持有内核生命周期引用，正常情况下 oid 到
+     * 这里仍指向同一个 AS。若校验失败（理论上不该发生），说明编号已被
+     * 复用，此时绝不能 purge——那会摘掉别人的句柄。
+     */
+    if (cap_object_matches(oid, &cap_as_type, as)) {
+        cap_purge_oid(oid);
+        cap_object_put(oid);   /* 归还 cap_as_bind() 的引用 */
+    } else {
+        /* 编号已不属于本 AS：只归还引用，不触碰任何他人的句柄。 */
+        cap_object_put(oid);
+    }
     (void)cap_object_discard(oid);
 }
 

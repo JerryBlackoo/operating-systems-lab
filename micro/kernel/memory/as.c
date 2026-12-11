@@ -522,13 +522,55 @@ int as_unmap(struct as *as, vaddr_t va)
     return MEM_OK;
 }
 
-int as_translate(struct as *as, vaddr_t va, int *rights, pfn_t *pfn)
+/*
+ * U-mode 路径专用的解除映射：只允许撤销用户页。
+ *
+ * as_unmap() 必须保留撤除非拥有映射的能力（内核内部清理用）；但
+ * ABI_VM_UNMAP 是用户态可触发的，加载器把 supervisor-only 的 UART/PLIC/
+ * virtio 窗口放在用户 AS 的低地址区，若允许解除，用户进程就能把这些
+ * 设备页从自己页表里拆走，之后内核代其访问设备时直接 fault。
+ *
+ * 因此这里先把叶子翻出来检查 PTE_U：非用户页 / 非拥有页一律 MEM_EPERM，
+ * 再交给 as_unmap() 做真正的摘除与页表回收。
+ */
+int as_unmap_user(struct as *as, vaddr_t va)
 {
     struct walk_result result;
     int rc;
 
     if (as == 0 || !as->active) {
         return MEM_EINVAL;
+    }
+    if ((va & (vaddr_t)(PAGE_SIZE - 1)) != 0 || !as_is_canonical(va)) {
+        return MEM_EINVAL;
+    }
+    if (((int)((va >> 30) & 0x1ff)) >= as->kernel_start) {
+        return MEM_EPERM;
+    }
+
+    rc = walk(as, va, false, &result);
+    if (rc != MEM_OK) {
+        return rc;
+    }
+    if (result.pfn == PFN_NONE) {
+        return MEM_EFAULT;
+    }
+    {
+        uint64_t pte = *result.pte;
+
+        if (!(pte & PTE_U) || (pte & PTE_RSW_NONOWNED)) {
+            return MEM_EPERM;
+        }
+    }
+    return as_unmap(as, va);
+}
+
+int as_translate(struct as *as, vaddr_t va, int *rights, pfn_t *pfn)
+{
+    struct walk_result result;
+    int rc;
+
+    if (as == 0 || !as->active) {        return MEM_EINVAL;
     }
 
     rc = walk(as, va, false, &result);

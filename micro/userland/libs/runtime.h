@@ -33,5 +33,6 @@ int64_t user_pager_ready(void);
  * 服务端不得相信消息里自带的 sid 字段——那是调用者可以随便填的。
  */
 int64_t user_reply_caller_sid(uint32_t reply, uint8_t *sid);
+int64_t user_reply_caller_tid(uint32_t reply, uint64_t *tid);
 
 #endif

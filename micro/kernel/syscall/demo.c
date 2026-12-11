@@ -141,6 +141,7 @@ static enum syscall_phase fake_invoke(void *ctx, const struct syscall_request *r
     /* 策略层已迁到 U-mode：这两个调用只在 resident 后端实现。 */
     case ABI_BLOCK_READ:
     case ABI_BLOCK_INFO:
+    case ABI_VM_UNMAP:
         *status = ABI_BAD_NR;
         break;
     }
