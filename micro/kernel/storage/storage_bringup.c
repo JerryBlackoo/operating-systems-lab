@@ -52,6 +52,21 @@ struct storage_ctx {
     struct virtio_blk *vblk;
     volatile bool io_done;
     enum block_status io_status;
+    /*
+     * 当前期望的完成 id。0 表示「不认任何完成」。
+     *
+     * 超时返回时旧请求可能仍在设备里；下一次读会把 io_done 复位。若回调
+     * 不看 id，旧请求的完成就会被当成新读的结果，把上一块的内容当成
+     * 本块成功交给上层的 ext4。用 id 过滤后，迟到的完成只能被丢弃。
+     */
+    uint64_t io_req_id;
+    /*
+     * DMA 帧是否可能仍被设备持有。
+     *
+     * 只有收到**id 匹配**的完成才清零。超时路径保持为真：那一刻设备可能
+     * 还在往这块物理页写数据，谁都不能把它归还帧池或重新提交。
+     */
+    bool dma_owned_by_device;
     uint8_t *dma_buf;
 };
 
@@ -167,8 +182,19 @@ static void driver_done(void *ctx, const struct block_request *request,
 {
     struct storage_ctx *st = ctx;
 
-    (void)request;
     (void)bytes;
+    /*
+     * 只接受当前请求的完成。
+     *
+     * 超时返回后旧请求仍可能在设备里；下一次读会把 io_done 复位。
+     * 不比对 id 的话，旧请求的完成会被当成新读的结果，把上一块的
+     * 内容当作本块成功返回给 ext4。
+     */
+    if (request == 0 || request->id != st->io_req_id) {
+        return;
+    }
+    /* 设备已释放这块请求：DMA 窗口重新归内核所有。 */
+    st->dma_owned_by_device = false;
     st->io_status = status;
     st->io_done = true;
 }
@@ -190,8 +216,21 @@ static int storage_read_block(uint64_t block, uint8_t out[BLOCK_BYTES])
     if (!g_storage_live || st->dma_buf == 0) {
         return -1;
     }
+    /*
+     * DMA 窗口还在设备手里时不能复用。
+     *
+     * 上一次请求超时（设备可能仍在写这块物理页）后，如果这里照常重新
+     * 提交，新请求和旧请求会同时指向同一片内存：谁后完成谁覆盖，读到
+     * 的块就可能是上一次的。此时直接报错，让上层看到 I/O 失败而不是
+     * 拿到错误数据。
+     */
+    if (st->dma_owned_by_device) {
+        demo_log("[block] dma window still owned by device");
+        return -1;
+    }
     st->io_done = false;
     st->io_status = BLOCK_IO_ERROR;
+    st->io_req_id = 0;
     g_io_buffer = (struct block_buffer){
         .data = st->dma_buf, .size = BLOCK_BYTES, .writable = true,
     };
@@ -218,6 +257,7 @@ static int storage_read_block(uint64_t block, uint8_t out[BLOCK_BYTES])
         demo_log(line);
         return -1;
     }
+    st->io_req_id = id;
     {
         unsigned spin = 0;
 
@@ -240,6 +280,11 @@ static int storage_read_block(uint64_t block, uint8_t out[BLOCK_BYTES])
         demo_log(line);
         return -1;
     }
+    /*
+     * dispatch 成功即表示请求已交给设备：从现在起这块 DMA 窗口由设备
+     * 写入，内核不能读写它、也不能归还所在帧，直到收到 id 匹配的完成。
+     */
+    st->dma_owned_by_device = true;
     if (!st->io_done) {
         for (unsigned spin = 0; spin < 5000000U && !st->io_done; spin++) {
             pump_irq();
@@ -247,6 +292,11 @@ static int storage_read_block(uint64_t block, uint8_t out[BLOCK_BYTES])
     }
     if (!st->io_done) {
         demo_log("[block] completion timeout");
+        /*
+         * 不清 dma_owned_by_device：请求可能仍在设备里，这块帧既不能归还
+         * 也不能被下一次读复用（storage_read_block 开头会拦住）。
+         * io_req_id 也保留，迟到的完成至少还能被正确识别并释放窗口。
+         */
         return -1;
     }
     if (st->io_status != BLOCK_OK) {
@@ -393,7 +443,15 @@ int kernel_storage_bringup(struct as *kas)
         if (storage_read_block(0, kbuf) != 0) {
             demo_log("[block] self-test read failed");
             g_storage_live = false;
-            frame_unref(dma_pfn);
+            g_store.dma_buf = 0;
+            /*
+             * 设备可能仍持有这块帧（超时路径不改 dma_owned_by_device）。
+             * 此时归还帧池会让下一次 frame_alloc 把它发给别人，而设备
+             * 还在往里写 DMA。宁可泄漏一帧也不能造成这种踩踏。
+             */
+            if (!g_store.dma_owned_by_device) {
+                frame_unref(dma_pfn);
+            }
             return -1;
         }
         p = line;
