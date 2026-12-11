@@ -343,6 +343,76 @@ static void test_nonowned_kernel_map(void)
     printf("memory: non-owned kernel map ok\n");
 }
 
+/*
+ * U-mode 路径专用解除映射：as_unmap_user() 必须拒绝设备/内核窗口。
+ *
+ * 对应第三轮复审第 3 项（P1）。加载器把 UART/PLIC/virtio 的
+ * supervisor-only 映射放在用户 AS 的低地址区；若 ABI_VM_UNMAP 直接调
+ * as_unmap()，用户进程就能把这些设备页从自己页表里拆走，之后内核代其
+ * 访问设备时立刻 fault。
+ *
+ * 断言三条不变量：
+ *   1. 对非拥有（内核/设备）叶子，as_unmap_user() 返回 MEM_EPERM；
+ *   2. 该叶子必须原样保留（不能顺手清掉）；
+ *   3. as_unmap() 本身仍能撤它（内核内部清理路径不受影响）。
+ */
+static void test_user_unmap_rejects_device_pages(void)
+{
+    uint64_t baseline = frame_free_count();
+    struct as *kernel = as_create();
+    pfn_t owned = frame_alloc();
+    vaddr_t va;
+    int rights = 0;
+    pfn_t translated = PFN_NONE;
+
+    assert(kernel != 0);
+    assert(owned != PFN_NONE);
+    va = (vaddr_t)frame_paddr(owned);
+
+    assert(as_map_kernel_range(kernel, (paddr_t)va, PAGE_SIZE) == MEM_OK);
+    assert(as_translate(kernel, va, &rights, &translated) == MEM_OK);
+    assert(translated == owned);
+    assert((rights & MEM_U) == 0); /* supervisor-only：正是用户态不该碰的页 */
+
+    /* 1+2：用户态入口必须拒绝，且映射保持原状。 */
+    assert(as_unmap_user(kernel, va) == MEM_EPERM);
+    assert(as_translate(kernel, va, &rights, &translated) == MEM_OK);
+    assert(translated == owned);
+    assert(frame_refcount(owned) == 1);
+
+    /* 3：内核内部清理路径仍可用。 */
+    assert(as_unmap(kernel, va) == MEM_OK);
+    assert(frame_refcount(owned) == 1);
+
+    as_unref(kernel);
+    assert(frame_free(owned) == MEM_OK);
+    assert(frame_free_count() == baseline);
+    printf("memory: user unmap rejects device pages ok\n");
+}
+
+/*
+ * 用户页仍可被 as_unmap_user() 正常撤销（回归保护：别把正常路径也堵死）。
+ */
+static void test_user_unmap_allows_user_pages(void)
+{
+    uint64_t baseline = frame_free_count();
+    struct as *as = as_create();
+    pfn_t pfn = frame_alloc();
+    const vaddr_t va = 0x40000000UL;
+
+    assert(as != 0);
+    assert(pfn != PFN_NONE);
+    assert(as_map(as, va, pfn, MEM_U | MEM_R | MEM_W) == MEM_OK);
+    frame_unref(pfn); /* as_map 已持有自己的引用 */
+
+    /* 用户页必须能被撤销（对照上一条：设备页被拒）。 */
+    assert(as_unmap_user(as, va) == MEM_OK);
+    /* AS 自身的根页表页仍在，所以此时只比 baseline 多这一页。 */
+    as_unref(as);
+    assert(frame_free_count() == baseline);
+    printf("memory: user unmap allows user pages ok\n");
+}
+
 int main(void)
 {
     void *memory = 0;
@@ -357,6 +427,8 @@ int main(void)
     test_map_copy_unmap();
     test_kernel_share();
     test_nonowned_kernel_map();
+    test_user_unmap_rejects_device_pages();
+    test_user_unmap_allows_user_pages();
     test_page_table_reclaim();
     test_reserve_and_exhaust();
 

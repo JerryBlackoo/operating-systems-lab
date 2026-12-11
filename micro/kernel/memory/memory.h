@@ -103,6 +103,15 @@ int as_map_kernel_range(struct as *as, paddr_t base, size_t size);
  */
 int as_map(struct as *as, vaddr_t va, pfn_t pfn, int rights);
 int as_unmap(struct as *as, vaddr_t va);
+/*
+ * 用户态路径专用的解除映射：只允许撤销**用户页**。
+ *
+ * as_unmap() 也接受非拥有映射（内核恒等映射、UART/PLIC/virtio 设备窗口），
+ * 内核内部清理需要这个能力。但 U-mode 的 ABI_VM_UNMAP 绝不能借它把
+ * supervisor-only 设备页从自己的页表里拆走，因此对外暴露的入口要用这个
+ * 更严格的版本：非拥有叶子一律 MEM_EPERM。
+ */
+int as_unmap_user(struct as *as, vaddr_t va);
 int as_translate(struct as *as, vaddr_t va, int *rights, pfn_t *pfn);
 
 /*
