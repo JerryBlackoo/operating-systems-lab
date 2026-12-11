@@ -284,6 +284,67 @@ int cap_selftest(void)
           cap_object_pins(o5) == 0 && cap_live_objects() == 0 &&
           g_finalize_count == g_created_count);
 
+    /*
+     * OID 生命周期引用：持有期间编号不得被复用。
+     *
+     * 对应第三轮复审第 1 项（P1）。旧实现里 AS 只保存 cap_oid，最后一个
+     * 用户句柄删掉后槽位立刻被新对象占用；此后 cap_purge_oid(旧 oid) 会
+     * 按编号摘掉**新**对象的句柄（另一个仍存活的 AS 因此丢掉 MAP 权）。
+     *
+     * 这里直接验证两条不变量：
+     *   1. hold 期间对象不会因 cap_refs==0 而 finalize；
+     *   2. 新建对象不会拿到被 hold 的编号（必须是不同 oid）；
+     *   3. put 之后对象正常终结、编号可被复用。
+     */
+    {
+        /*
+         * payload 用独立哑对象：test_finalize() 会往 payload 写 0xdeadbeef，
+         * 不能拿 g_created_count 之类的计数器当 payload，否则会破坏计数。
+         */
+        static uint32_t payload_a_word;
+        static uint32_t payload_b_word;
+        void *payload_a = &payload_a_word;
+        void *payload_b = &payload_b_word;
+        cap_oid_t held = 0;
+        cap_oid_t fresh = 0;
+
+        rc = cap_object_create(&g_test_type, payload_a, &held);
+        if (rc == CAP_OK)
+            g_created_count++;
+        check("hold: create", rc == CAP_OK);
+        check("hold: acquire lifecycle ref",
+              cap_object_hold(held) == CAP_OK);
+
+        /* 没有用户句柄，但被 hold：对象必须仍然存活。 */
+        check("hold: survives without caps",
+              cap_live_objects() == 1 && cap_object_refs(held) == 0);
+        check("hold: identity matches",
+              cap_object_matches(held, &g_test_type, payload_a) &&
+              !cap_object_matches(held, &g_test_type, payload_b));
+
+        /* 再建一个：绝不能拿到被 hold 的编号。 */
+        rc = cap_object_create(&g_test_type, payload_b, &fresh);
+        if (rc == CAP_OK)
+            g_created_count++;
+        check("hold: oid not reused", rc == CAP_OK && fresh != held);
+        check("hold: two live objects", cap_live_objects() == 2);
+        check("hold: discard busy while held",
+              cap_object_discard(held) == CAP_E_BUSY);
+
+        cap_object_put(held);
+        check("hold: put finalizes",
+              cap_live_objects() == 1 &&
+              g_finalize_count == g_created_count - 1);
+        /*
+         * put 之后对象已 finalize：再 discard 应返回 BAD_OBJECT（幂等，
+         * 不是错误）。真正要保证的是「hold 期间 discard 被拒」，上一
+         * 条已覆盖。
+         */
+        check("hold: discard after put is no-op",
+              cap_object_discard(held) == CAP_E_BAD_OBJECT);
+        check("hold: cleanup fresh", cap_object_discard(fresh) == CAP_OK);
+    }
+
     check("all objects finalized", g_finalize_count == g_created_count);
     check("no live caps", cap_live_caps() == 0);
     check("no live objects", cap_live_objects() == 0);

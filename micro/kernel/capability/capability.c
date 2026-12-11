@@ -82,11 +82,13 @@ static void cap_object_finalize_locked(struct cap_object *obj)
     obj->payload = NULL;
     obj->cap_refs = 0;
     obj->pins = 0;
+    obj->kernel_refs = 0;
 }
 
 static void cap_object_maybe_finalize_locked(struct cap_object *obj)
 {
-    if (obj->alive && obj->cap_refs == 0 && obj->pins == 0)
+    if (obj->alive && obj->cap_refs == 0 && obj->pins == 0 &&
+        obj->kernel_refs == 0)
         cap_object_finalize_locked(obj);
 }
 
@@ -104,6 +106,7 @@ static int cap_object_create_locked(const struct cap_type *type,
         obj->payload = payload;
         obj->cap_refs = 0;
         obj->pins = 0;
+        obj->kernel_refs = 0;
         obj->alive = 1;
         g_live_objects++;
         *out = i + 1;
@@ -117,7 +120,7 @@ static int cap_object_discard_locked(cap_oid_t oid)
     struct cap_object *obj = cap_object_get(oid);
     if (!obj)
         return CAP_E_BAD_OBJECT;
-    if (obj->cap_refs != 0 || obj->pins != 0)
+    if (obj->cap_refs != 0 || obj->pins != 0 || obj->kernel_refs != 0)
         return CAP_E_BUSY;
     cap_object_finalize_locked(obj);
     return CAP_OK;
@@ -497,6 +500,54 @@ int cap_object_discard(cap_oid_t oid)
     return rc;
 }
 
+/*
+ * 内核生命周期引用。
+ *
+ * 语义：hold 期间对象槽位不被 cap_object_create_locked() 复用，也不会因为
+ * 用户句柄全部删除而 finalize。put 之后若引用归零则立即终结。
+ *
+ * 为什么需要：AS 只保存 `cap_oid`（一个整数）。如果这个编号能在 AS 存活
+ * 期间被复用给别的对象，`cap_purge_oid(as->cap_oid)` 就会按编号摘掉**新**
+ * 对象的全部句柄——实测中另一个仍存活的 AS 会因此丢掉 MAP 权。
+ */
+int cap_object_hold(cap_oid_t oid)
+{
+    uint64_t flags = cap_arch_intr_save();
+    struct cap_object *obj = cap_object_get(oid);
+    int rc = CAP_OK;
+
+    if (!obj) {
+        rc = CAP_E_BAD_OBJECT;
+    } else {
+        obj->kernel_refs++;
+    }
+    cap_arch_intr_restore(flags);
+    return rc;
+}
+
+void cap_object_put(cap_oid_t oid)
+{
+    uint64_t flags = cap_arch_intr_save();
+    struct cap_object *obj = cap_object_get(oid);
+
+    if (obj && obj->kernel_refs > 0) {
+        obj->kernel_refs--;
+        cap_object_maybe_finalize_locked(obj);
+    }
+    cap_arch_intr_restore(flags);
+}
+
+bool cap_object_matches(cap_oid_t oid, const struct cap_type *type,
+                        const void *payload)
+{
+    uint64_t flags = cap_arch_intr_save();
+    struct cap_object *obj = cap_object_get(oid);
+    bool ok = (obj != NULL) && obj->type == type && obj->payload == payload;
+
+    cap_arch_intr_restore(flags);
+    return ok;
+}
+
 int cap_root_install(cap_sid_t sid, cap_slot_t slot, cap_oid_t oid,
                      cap_rights_t rights, cap_badge_t badge,
                      cap_handle_t *out)
@@ -744,6 +795,70 @@ bool cap_holder_has_oid(cap_sid_t sid, cap_oid_t oid, cap_rights_t need)
     }
     cap_arch_intr_restore(flags);
     return found;
+}
+
+/*
+ * 摘除**所有**主体 CSpace 中指向该对象的槽位，并回收它们的 CDT 节点。
+ *
+ * AS 销毁时必须走这条路径：VM 在进程存活期间持有的 MAP 权是 cap 引用，
+ * 只调 cap_object_discard() 会因 cap_refs != 0 返回 CAP_E_BUSY 而静默
+ * 失败——对象与它的 CDT 节点双双泄漏，对象槽耗尽后新进程再也拿不到
+ * AS cap（cap_as_bind 直接失败，spawn 全部报 NO_MEMORY）。
+ *
+ * 为什么要连节点一起回收：cap_check_invariants() 要求「每个 used 节点
+ * 恰好被一个 live cap 拥有」。只 cap_drop_cap_locked() 会让节点留成
+ * 无主状态，自检立刻报 CAP_E_INVARIANTS。
+ *
+ * 用 oid 而不是 (sid, handle) 定位：调用点只有 AS 对象 id，没有各主体的
+ * 句柄；扫描面是 16×64 表项，一次进程退出的代价可以接受。
+ */
+void cap_purge_oid(cap_oid_t oid)
+{
+    /* CDT 不变量保证父子同 oid，因此命中集合的子树整棵都属于本对象。 */
+    static uint8_t node_hit[CAP_MAX_NODES];
+    uint64_t flags;
+    uint32_t s;
+    uint32_t i;
+    int n;
+
+    if (!cap_oid_ok(oid)) {
+        return;
+    }
+
+    flags = cap_arch_intr_save();
+    cap_memzero(node_hit, sizeof(node_hit));
+    for (s = 0; s < CAP_MAX_TASKS; s++) {
+        for (i = 0; i < CAP_MAX_SLOTS; i++) {
+            if (!cap_slot_used_locked((cap_sid_t)s, (cap_slot_t)i)) {
+                continue;
+            }
+            if (g_cspaces[s].slot[i].oid != oid) {
+                continue;
+            }
+            n = g_cspaces[s].slot[i].node;
+            if (n >= 0 && n < CAP_MAX_NODES) {
+                node_hit[n] = 1;
+            }
+            cap_drop_cap_locked((cap_sid_t)s, (cap_slot_t)i);
+        }
+    }
+    /*
+     * 只从「子树根」开始回收：父节点不在命中集合里的那些。子树递归会
+     * 顺带清掉后代，所以后续遍历到已被回收的节点时 used 已是 0。
+     */
+    for (n = 0; n < CAP_MAX_NODES; n++) {
+        int parent;
+
+        if (!node_hit[n] || !g_nodes[n].used) {
+            continue;
+        }
+        parent = g_nodes[n].parent;
+        if (parent >= 0 && parent < CAP_MAX_NODES && node_hit[parent]) {
+            continue;
+        }
+        cap_node_free_subtree_locked(n);
+    }
+    cap_arch_intr_restore(flags);
 }
 
 int cap_info(cap_sid_t sid, cap_handle_t h, struct cap_info *out)

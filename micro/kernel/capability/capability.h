@@ -102,6 +102,17 @@ struct cap_object {
     void *payload;
     uint32_t cap_refs;  /* 指向本对象的 cap 数 */
     uint32_t pins;      /* 在途 invoke 数；防止 check-use 之间被 finalize */
+    /*
+     * 内核持有的生命周期引用（不由用户 cap 计数）。
+     *
+     * 用途：AS 的 cap 对象由内核在 cap_as_bind() 里持有，直到
+     * cap_as_release()。没有这条引用，AS 的 oid 在最后一个用户句柄删除后
+     * 会被 cap_object_create() 立刻复用给另一个对象；此后销毁旧 AS 的
+     * cap_purge_oid(oid) 就会按编号误撤**新**对象的全部句柄。
+     *
+     * kernel_refs > 0 时对象槽位不参与复用，并且不能 finalize。
+     */
+    uint32_t kernel_refs;
     uint8_t  alive;
 };
 
@@ -118,6 +129,22 @@ void cap_system_init(void);
 int cap_object_create(const struct cap_type *type, void *payload,
                       cap_oid_t *out);
 int cap_object_discard(cap_oid_t oid);
+
+/*
+ * 内核生命周期引用：持有期间 oid 不会被复用、对象不会 finalize。
+ * 调用方必须严格配对。AS 用它把 cap_oid 固定到对象真正销毁为止。
+ */
+int cap_object_hold(cap_oid_t oid);
+void cap_object_put(cap_oid_t oid);
+
+/*
+ * 身份校验：oid 指向的对象是否仍存活、类型匹配且 payload 正是 `payload`。
+ *
+ * 用于按编号操作的破坏性路径（例如 cap_purge_oid）。仅靠 oid 相等不足
+ * 以防槽位复用；调用方应先用它确认对象身份，再做撤销。
+ */
+bool cap_object_matches(cap_oid_t oid, const struct cap_type *type,
+                        const void *payload);
 
 /* 引导：把第一个 cap 装进指定主体的槽位。 */
 int cap_root_install(cap_sid_t sid, cap_slot_t slot, cap_oid_t oid,
@@ -165,6 +192,12 @@ int cap_info(cap_sid_t sid, cap_handle_t h, struct cap_info *out);
  * 用于内核策略检查（例如 VM 补页前验证 MAP 权），不是用户 ABI。
  */
 bool cap_holder_has_oid(cap_sid_t sid, cap_oid_t oid, cap_rights_t need);
+
+/*
+ * 摘除所有主体 CSpace 中指向该 cap 对象的槽位（AS 销毁路径）。
+ * 必须先清引用再 cap_object_discard，否则对象会因 cap_refs != 0 泄漏。
+ */
+void cap_purge_oid(cap_oid_t oid);
 
 /* 自检/观测接口；不是用户 ABI。 */
 uint32_t cap_live_caps(void);
