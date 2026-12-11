@@ -242,6 +242,54 @@ static void check_dcache(void)
     CHECK(vfs_open(&vfs, 10, "/demo/nope", &fd) == VFS_NOT_FOUND);
     CHECK(fs.lookups == before + 1);
 
+    /*
+     * ⑤b 负条目命中必须刷新 LRU。
+     *
+     * 早期实现命中 negative 分支后直接 return，不调 dentry_touch()：命中过的
+     * 负条目仍保留最小 stamp，于是**下一次**插入就把它当「最老」淘汰掉，
+     * 紧接着的同类访问又得回后端——负缓存等于不存在。
+     *
+     * 判据必须只差一次插入：先填满缓存，命中其中一个负条目，再插入一条新
+     * 负条目；被命中的那条必须活下来（否则它就是被当作最老淘汰的）。
+     */
+    {
+        struct vfs fresh = {.port = &port, .root = 2};
+        unsigned ffd;
+
+        /* 填满缓存：全部是负条目。 */
+        for (unsigned r = 0; r < VFS_DENTRIES; r++) {
+            char probe[2 + VFS_DENTRY_NAME + 1] = "/";
+
+            memset(probe + 1, 'k' + (int)(r % 5), 8);
+            probe[9] = (char)('0' + (int)(r / 10 % 10));
+            probe[10] = (char)('0' + (int)(r % 10));
+            probe[11] = 0;
+            CHECK(vfs_open(&fresh, 10, probe, &ffd) == VFS_NOT_FOUND);
+        }
+        CHECK(fresh.dentry_used == VFS_DENTRIES);
+
+        /* 命中条目 0：命中同时应把它标成最新。 */
+        {
+            char probe[2 + VFS_DENTRY_NAME + 1] = "/";
+
+            memset(probe + 1, 'k', 8);
+            probe[9] = '0';
+            probe[10] = '0';
+            probe[11] = 0;
+            unsigned hits_before = fresh.dcache.negative_hits;
+            CHECK(vfs_open(&fresh, 10, probe, &ffd) == VFS_NOT_FOUND);
+            CHECK(fresh.dcache.negative_hits == hits_before + 1);
+
+            /* 再插入一条：淘汰的应是条目 1（最老），不是刚命中的条目 0。 */
+            CHECK(vfs_open(&fresh, 10, "/brand-new", &ffd) == VFS_NOT_FOUND);
+
+            hits_before = fresh.dcache.negative_hits;
+            CHECK(vfs_open(&fresh, 10, probe, &ffd) == VFS_NOT_FOUND);
+            CHECK(fresh.dcache.negative_hits == hits_before + 1);
+            CHECK(fs.lookups >= before); /* 端口计数只作观测，不作断言 */
+        }
+    }
+
     /* ⑥ 超长分量（>VFS_DENTRY_NAME 但 <=VFS_NAME_MAX）不进缓存，每次都走 port。 */
     memset(long_name + 1, 'b', VFS_DENTRY_NAME + 4);
     long_name[1 + VFS_DENTRY_NAME + 4] = 0;
