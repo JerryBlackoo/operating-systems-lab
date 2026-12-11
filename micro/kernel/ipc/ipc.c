@@ -95,7 +95,36 @@ static void bind_reply_owner_locked(const ipc_message *msg,
     rep = reply_find_locked(msg->reply_id);
     if (rep != 0 && !rep->done && !rep->aborted) {
         rep->owner_sid = receiver->cap_sid;
+        rep->owner_tid = object_get_id(&receiver->obj);
     }
+}
+
+/*
+ * 把一个 reply 标记为 aborted、唤醒调用者并归还「ep_call_open 创建引用」。
+ *
+ * 这是所有「请求不会再被回复」的路径共用的收尾：endpoint 销毁、接收者
+ * 线程退出、调用者被强制终止。调用者必须已持有 sched_lock。
+ *
+ * 返回需要异步续完的调用者（可为 0），调用方若拿到非 0 必须**先**解锁
+ * 再调用 user_syscall_complete_async_ipc()，因为它可能触发调度。
+ */
+static struct thread *reply_abort_locked(struct reply *rep, int64_t status,
+                                         uint32_t *rid_out)
+{
+    struct thread *async;
+
+    if (rep == 0 || !rep->used || rep->done || rep->aborted) {
+        return 0;
+    }
+    rep->aborted = true;
+    async = rep->async_caller;
+    rep->async_caller = 0;
+    if (rid_out != 0) {
+        *rid_out = object_get_id(&rep->obj);
+    }
+    wake_all_locked(&rep->waitq, IPC_EDEAD);
+    (void)status;
+    return async;
 }
 
 static void ep_destroy(struct object *obj)
@@ -156,11 +185,13 @@ static void ep_destroy(struct object *obj)
  */
 void ipc_release_thread(struct thread *t)
 {
+    uint32_t tid;
     uint64_t flags;
 
     if (t == 0) {
         return;
     }
+    tid = object_get_id(&t->obj);
     flags = sched_lock();
     for (int i = 0; i < IPC_MAX_ENDPOINTS; i++) {
         struct endpoint *ep = &endpoints[i];
@@ -176,18 +207,90 @@ void ipc_release_thread(struct thread *t)
         }
         ep_update_state(ep);
     }
+
+    /*
+     * 退出线程作为**调用者**：放弃它在途的异步 call。
+     *
+     * 只清 async_caller 指针不足以归还 ep_call_open 的创建引用；但真正的
+     * 引用归还在 sched 的 discard/terminate 路径（它调用
+     * ep_call_cancel_async）。这里只保证没有别的线程再往这个已死线程
+     * 的 trap 帧上写回复。
+     */
     for (int i = 0; i < IPC_MAX_REPLIES; i++) {
         if (replies[i].used && replies[i].async_caller == t) {
             replies[i].async_caller = 0;
         }
     }
-    memzero(&t->msg, sizeof(t->msg));
-    sched_unlock(flags);
+
+    /*
+     * 退出线程作为**接收者**：它已取走但尚未回复的请求不会再有人应答。
+     *
+     * 必须在这里取消，否则调用者永久挂起（endpoint 还活着时 ep_destroy
+     * 不会跑，也就没人唤醒它）。按 owner_tid 而不是 owner_sid 匹配：同一
+     * 服务多线程共享 sid，sid 无法区分是哪个线程取走的。
+     */
+    {
+        uint32_t aborted_rid[IPC_MAX_REPLIES];
+        struct thread *aborted_callers[IPC_MAX_REPLIES];
+        int aborted = 0;
+
+        for (int i = 0; i < IPC_MAX_REPLIES; i++) {
+            struct reply *rep = &replies[i];
+
+            if (!rep->used || rep->done || rep->aborted) {
+                continue;
+            }
+            if (rep->owner_tid != tid) {
+                continue;
+            }
+            if (aborted < IPC_MAX_REPLIES) {
+                aborted_rid[aborted] = object_get_id(&rep->obj);
+                aborted_callers[aborted] = reply_abort_locked(rep, 0, 0);
+                aborted++;
+            } else {
+                (void)reply_abort_locked(rep, 0, 0);
+            }
+        }
+        memzero(&t->msg, sizeof(t->msg));
+        sched_unlock(flags);
+
+        /*
+         * 解锁后逐个收尾：
+         *   - 异步调用者：先续完（syscall_resume → thread_wake），再用
+         *     ep_call_cancel_async() 归还「lookup 引用 + 创建引用」；
+         *   - 同步 ep_call 的调用者：它被 waitq 唤醒后自己在 ep_call 尾部
+         *     object_unref，这里**不能**再取消，否则重复减引用。
+         */
+        for (int i = 0; i < aborted; i++) {
+            if (aborted_callers[i] == 0) {
+                continue;
+            }
+            user_syscall_complete_async_ipc(aborted_callers[i],
+                                            aborted_rid[i],
+                                            IPC_ASYNC_ABI_CLOSED, 0);
+            ep_call_cancel_async(aborted_rid[i]);
+        }
+        return;
+    }
 }
 
 void ipc_init(void)
 {    memzero(endpoints, sizeof(endpoints));
     memzero(replies, sizeof(replies));
+}
+
+uint32_t ipc_live_replies(void)
+{
+    uint64_t flags = sched_lock();
+    uint32_t n = 0;
+
+    for (int i = 0; i < IPC_MAX_REPLIES; i++) {
+        if (replies[i].used) {
+            n++;
+        }
+    }
+    sched_unlock(flags);
+    return n;
 }
 
 struct endpoint *ep_create(void)
@@ -414,6 +517,7 @@ static struct reply *reply_alloc(struct endpoint *ep)
         struct thread *self = sched_current();
 
         rep->caller_sid = (self != 0) ? self->cap_sid : (uint8_t)0;
+        rep->caller_tid = (self != 0) ? object_get_id(&self->obj) : 0U;
     }
     waitq_init(&rep->waitq);
 
@@ -612,10 +716,12 @@ int ep_reply_from(uint8_t sid, uint32_t reply_id, const ipc_message *msg)
      * 线程一致。reply token 只是 bearer 整数，若不做这一步，任何进程都能
      * 用猜到的 id 抢答别人的请求、伪造应答内容。
      */
-    if (sid != 0 && rep->owner_sid != 0 && rep->owner_sid != sid) {
-        sched_unlock(flags);
-        object_unref(obj);
-        return IPC_EINVAL;
+    if (sid != 0) {
+        if (rep->owner_sid == 0 || rep->owner_sid != sid) {
+            sched_unlock(flags);
+            object_unref(obj);
+            return IPC_EINVAL;
+        }
     }
 
     /*
@@ -667,6 +773,36 @@ int ipc_reply_caller_sid(uint32_t reply_id, uint8_t *sid)
 
         if (!rep->aborted) {
             *sid = rep->caller_sid;
+            rc = IPC_OK;
+        }
+        sched_unlock(flags);
+    }
+
+    object_unref(obj);
+    return rc;
+}
+
+int ipc_reply_caller_tid(uint32_t reply_id, uint32_t *tid)
+{
+    struct object *obj;
+    struct reply *rep;
+    int rc = IPC_EINVAL;
+
+    if (tid == 0) {
+        return IPC_EINVAL;
+    }
+
+    obj = object_lookup(reply_id, OBJ_REPLY);
+    if (obj == 0) {
+        return IPC_EINVAL;
+    }
+    rep = (struct reply *)obj;
+
+    {
+        uint64_t flags = sched_lock();
+
+        if (!rep->aborted) {
+            *tid = rep->caller_tid;
             rc = IPC_OK;
         }
         sched_unlock(flags);
